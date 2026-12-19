@@ -1330,9 +1330,31 @@ const PF_GOLD_TIME = 9, PF_SILVER_TIME = 14;
 const PF_COIN_MISS_PENALTY = 2;
 
 const pfTiles = {
-  groundA: loadSprite('pf_ground_a', 'platformer-tile-ground-a.png'),
-  groundB: loadSprite('pf_ground_b', 'platformer-tile-ground-b.png')
+  groundA: loadSprite('ta_ground_top', 'art/train/ground_top.png'),
+  groundB: loadSprite('ta_ground_fill', 'art/train/ground_fill.png')
 };
+// training-drill art (PixelLab, 16px grid drawn at 2.25x so it matches the 36px tile)
+const TA_NAMES = ['ball','coin','flag','target','goal','goalsmall','hurdle2','crossbar','chain','sky'];
+const TA = {};
+for (const n of TA_NAMES) TA[n] = loadSprite('ta_' + n, 'art/train/' + n + '.png');
+const TA_CROUCH = { left: [], right: [] };
+for (let i = 0; i < 5; i++) {
+  TA_CROUCH.right.push(loadSprite('ta_cr_e' + i, 'art/train/crouch_east_' + i + '.png'));
+  TA_CROUCH.left.push(loadSprite('ta_cr_w' + i, 'art/train/crouch_west_' + i + '.png'));
+}
+function taOk(im) { return im && im.complete && im.naturalWidth > 0; }
+// draw a TA sprite centred on cx with its bottom at by, w x h
+function taDraw(n, cx, by, w, h) {
+  const im = TA[n];
+  if (!taOk(im)) return false;
+  ctx.drawImage(im, cx - w / 2, by - h, w, h);
+  return true;
+}
+function taBall(cx, cy, d) {
+  if (!taDraw('ball', cx, cy + d / 2, d, d)) {
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(cx, cy, d / 2, 0, Math.PI * 2); ctx.fill();
+  }
+}
 // Uses the actual player sprite (same one from the hub) rather than a different
 // character — LPC's left/right walk rows are drawn in side profile, which is
 // exactly what a side-scrolling platformer needs, so no separate art required.
@@ -1484,7 +1506,7 @@ const PF_HEAD_BOUNCE_V = -620, PF_HEAD_BOUNCE_GRAVITY = 900, PF_HEAD_BOUNCE_TIME
 const PF_FIT_PLAYER_SCREEN_X = 70;
 const PF_FIT_START_SPEED = 150, PF_FIT_MAX_SPEED = 210, PF_FIT_ACCEL = 3;
 const PF_FIT_JUMP_OBSTACLE_H = 46, PF_FIT_JUMP_OBSTACLE_W = 28;
-const PF_FIT_DUCK_OBSTACLE_W = 40, PF_FIT_DUCK_BAR_Y = 282, PF_FIT_DUCK_HEAD_OFFSET = 44;
+const PF_FIT_DUCK_OBSTACLE_W = 40, PF_FIT_DUCK_BAR_Y = 298, PF_FIT_DUCK_HEAD_OFFSET = 16;
 
 function buildHeadingLevel() {
   const level = buildFlatLevel(34);
@@ -1828,7 +1850,7 @@ function updatePassDrill(dt) {
   const t = trainingState, level = t.level, ball = t.ball;
   t.elapsed += dt;
   for (const target of level.targets) {
-    target.currentY = target.baseY + Math.sin(t.elapsed * target.speed + target.phase) * target.range;
+    target.currentY = Math.min(10 * PF_TILE - 18, target.baseY + Math.sin(t.elapsed * target.speed + target.phase) * target.range);
   }
 
   if (ball.attached) {
@@ -1925,7 +1947,7 @@ function updateFitnessDrill(dt) {
   p.x = t.cameraX + PF_FIT_PLAYER_SCREEN_X;
 
   const ducking = pfHeld.duck && p.onGround;
-  const headY = (p.y + PF_PLAYER_H - PF_DRAW_H + 18) + (ducking ? PF_FIT_DUCK_HEAD_OFFSET : 0);
+  const headY = (p.y - 28) + (ducking ? PF_FIT_DUCK_HEAD_OFFSET : 0);
   const feetY = p.y + PF_PLAYER_H;
   const groundY = 10 * PF_TILE;
 
@@ -2011,6 +2033,15 @@ function renderTraining() {
   ctx.beginPath();
   ctx.rect(0, PF_VIEW_TOP, canvas.width, PF_VIEW_H);
   ctx.clip();
+  {
+    // parallax scenery behind the pitch, sitting on the ground line (row 10)
+    const sk = TA.sky;
+    if (taOk(sk)) {
+      const sh = 190, sw = sk.naturalWidth * sh / sk.naturalHeight;
+      const off = -((t.cameraX * 0.25) % sw);
+      for (let x = off; x < canvas.width; x += sw) ctx.drawImage(sk, x, PF_VIEW_TOP + 10 * PF_TILE - sh, sw + 1, sh);
+    }
+  }
   ctx.translate(-t.cameraX, PF_VIEW_TOP);
 
   const level = t.level;
@@ -2019,7 +2050,7 @@ function renderTraining() {
   for (let col = firstCol; col <= lastCol; col++) {
     for (let row = 0; row < level.heightTiles; row++) {
       if (pfSolidAt(level, col, row)) {
-        const img = (col + row) % 2 === 0 ? pfTiles.groundA : pfTiles.groundB;
+        const img = pfSolidAt(level, col, row - 1) ? pfTiles.groundB : pfTiles.groundA;
         if (img.complete && img.naturalWidth > 0) {
           ctx.drawImage(img, col * PF_TILE, row * PF_TILE, PF_TILE, PF_TILE);
         }
@@ -2028,48 +2059,28 @@ function renderTraining() {
     if (level.coins) {
       for (const c of level.coins) {
         if (c.taken || c.x !== col) continue;
-        ctx.fillStyle = '#ffd23f';
-        ctx.beginPath();
-        ctx.arc(c.x * PF_TILE + PF_TILE / 2, c.y * PF_TILE + PF_TILE / 2, PF_TILE * 0.3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#a87b00';
-        ctx.stroke();
+        const bob = Math.sin(performance.now() / 260 + c.x) * 2;
+        if (!taDraw('coin', c.x * PF_TILE + PF_TILE / 2, c.y * PF_TILE + PF_TILE * 0.85 + bob, 27, 27)) {
+          ctx.fillStyle = '#ffd23f';
+          ctx.beginPath();
+          ctx.arc(c.x * PF_TILE + PF_TILE / 2, c.y * PF_TILE + PF_TILE / 2, PF_TILE * 0.3, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
   }
 
   if (t.drillType === 'sprint') {
     const fx = level.flag.x * PF_TILE, fy = level.flag.y * PF_TILE;
-    ctx.fillStyle = '#888';
-    ctx.fillRect(fx + PF_TILE / 2 - 2, fy - PF_TILE, 4, PF_TILE * 2);
-    ctx.fillStyle = '#3ea23e';
-    ctx.beginPath();
-    ctx.moveTo(fx + PF_TILE / 2 + 2, fy - PF_TILE);
-    ctx.lineTo(fx + PF_TILE / 2 + 24, fy - PF_TILE + 10);
-    ctx.lineTo(fx + PF_TILE / 2 + 2, fy - PF_TILE + 20);
-    ctx.closePath();
-    ctx.fill();
+    taDraw('flag', fx + PF_TILE / 2 + 8, fy + PF_TILE, 40, 80);
   }
 
   if (t.drillType === 'shoot') {
     for (const target of level.targets) {
       if (target.hit) continue;
-      // simple skittle/pin shape
-      ctx.fillStyle = '#e8e8e8';
-      ctx.fillRect(target.x - 8, target.y - 30, 16, 30);
-      ctx.beginPath();
-      ctx.arc(target.x, target.y - 32, 9, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#a33';
-      ctx.lineWidth = 2;
-      ctx.strokeRect(target.x - 8, target.y - 30, 16, 30);
+      taDraw('target', target.x, target.y, 28, 42);
     }
-    ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.arc(t.ball.x, t.ball.y, 8, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#333';
-    ctx.stroke();
+    taBall(t.ball.x, t.ball.y, 20);
   }
 
   if (t.drillType === 'pass') {
@@ -2084,53 +2095,35 @@ function renderTraining() {
         ctx.arc(target.x, target.currentY, 20, 0, Math.PI * 2);
         ctx.stroke();
       }
-      ctx.fillStyle = target.success === false ? '#c66' : '#6a8ac6';
-      ctx.beginPath();
-      ctx.arc(target.x, target.currentY, 14, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#233';
-      ctx.lineWidth = 2;
-      ctx.stroke();
+      {
+        const mi = chFrame(Math.round(target.x / 100) % 2 ? 'mate1' : 'mate2', 'left', 0);
+        if (mi) {
+          if (target.success === false) ctx.globalAlpha = 0.55;
+          drawChImg(mi, target.x - 32, target.currentY - 32, 64, 64);
+          ctx.globalAlpha = 1;
+        } else {
+          ctx.fillStyle = target.success === false ? '#c66' : '#6a8ac6';
+          ctx.beginPath(); ctx.arc(target.x, target.currentY, 14, 0, Math.PI * 2); ctx.fill();
+        }
+      }
     }
     // the ball itself — sits at the boot until PASS is tapped, then actually travels
-    ctx.fillStyle = '#fff';
-    ctx.beginPath();
-    ctx.arc(t.ball.x, t.ball.y, 7, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = '#333';
-    ctx.stroke();
+    taBall(t.ball.x, t.ball.y, 18);
   }
 
   if (t.drillType === 'heading') {
     for (const s of level.stations) {
       // goal marker — purely a visual cue for where you're aiming, near the top
-      ctx.strokeStyle = '#3ea23e';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.arc(s.x, PF_HEAD_START_Y - 20, 22, Math.PI, 0);
-      ctx.stroke();
+      taDraw('goalsmall', s.x, PF_HEAD_START_Y - 12, 64, 48);
 
       if (s.triggered && !s.resolved) {
-        ctx.fillStyle = '#fff';
-        ctx.beginPath();
-        ctx.arc(s.x, s.ballY, 10, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#333';
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        taBall(s.x, s.ballY, 24);
       } else if (!s.triggered) {
-        ctx.fillStyle = 'rgba(255,255,255,0.5)';
-        ctx.beginPath();
-        ctx.arc(s.x, PF_HEAD_START_Y, 10, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.globalAlpha = 0.5;
+        taBall(s.x, PF_HEAD_START_Y, 24);
+        ctx.globalAlpha = 1;
       } else if (s.bouncing) {
-        ctx.fillStyle = '#fff';
-        ctx.beginPath();
-        ctx.arc(s.x, s.bounceY, 10, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#333';
-        ctx.lineWidth = 2;
-        ctx.stroke();
+        taBall(s.x, s.bounceY, 24);
       }
     }
   }
@@ -2139,21 +2132,18 @@ function renderTraining() {
     const groundY = 10 * PF_TILE;
     for (const ob of level.obstacles) {
       if (ob.type === 'jump') {
-        const coneImg = loadSprite('f_cone1', 'furniture-training-cone.png');
-        if (coneImg.complete && coneImg.naturalWidth > 0) {
-          const cw = PF_FIT_JUMP_OBSTACLE_W * 1.4, ch = PF_FIT_JUMP_OBSTACLE_H * 1.15;
-          ctx.drawImage(coneImg, ob.x - cw / 2, groundY - ch, cw, ch);
-        } else {
+        const hh = PF_FIT_JUMP_OBSTACLE_H;
+        if (!taDraw('hurdle2', ob.x, groundY, hh * 1.1, hh)) {
           ctx.fillStyle = '#c96a3a';
-          ctx.fillRect(ob.x - PF_FIT_JUMP_OBSTACLE_W / 2, groundY - PF_FIT_JUMP_OBSTACLE_H, PF_FIT_JUMP_OBSTACLE_W, PF_FIT_JUMP_OBSTACLE_H);
+          ctx.fillRect(ob.x - PF_FIT_JUMP_OBSTACLE_W / 2, groundY - hh, PF_FIT_JUMP_OBSTACLE_W, hh);
         }
       } else {
         // duck bar — a beam you must stay under, drawn hanging down from the top
-        ctx.fillStyle = '#6a8ac6';
-        ctx.fillRect(ob.x - PF_FIT_DUCK_OBSTACLE_W / 2, 0, PF_FIT_DUCK_OBSTACLE_W, PF_FIT_DUCK_BAR_Y + 10);
-        ctx.strokeStyle = '#233';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(ob.x - PF_FIT_DUCK_OBSTACLE_W / 2, 0, PF_FIT_DUCK_OBSTACLE_W, PF_FIT_DUCK_BAR_Y + 10);
+        const barBottom = PF_FIT_DUCK_BAR_Y + 10;
+        for (const dx of [-20, 20]) {
+          for (let cy = barBottom - 26; cy > -12; cy -= 12) taDraw('chain', ob.x + dx, cy + 12, 12, 12);
+        }
+        taDraw('crossbar', ob.x, barBottom, 64, 32);
       }
     }
   }
@@ -2165,15 +2155,16 @@ function renderTraining() {
   // existing frame vertically, anchored at the feet, rather than risk pulling
   // the wrong pose off the sheet (bitten by that before)
   const isDucking = t.drillType === 'fitness' && pfHeld.duck && p.onGround;
-  const drawH = isDucking ? PF_DRAW_H * 0.62 : PF_DRAW_H;
-  const drawW = isDucking ? PF_DRAW_W * 1.18 : PF_DRAW_W;
-  const pfDrawX = p.x + PF_PLAYER_W / 2 - drawW / 2;
-  const pfDrawY = p.y + PF_PLAYER_H - drawH;
   {
-    const pfIm = chFrame('player', p.facing === 'left' ? 'left' : 'right', p.animFrame);
+    // crouch animation: eases into the held crouch frame, stands back up on release
+    if (!isDucking) t.crouchT = Math.max(0, (t.crouchT || 0) - dt * 14);
+    else t.crouchT = Math.min(4, (t.crouchT || 0) + dt * 14);
+    const dir = p.facing === 'left' ? 'left' : 'right';
+    const cf = TA_CROUCH[dir][Math.round(t.crouchT || 0)];
+    const pfIm = (t.drillType === 'fitness' && (t.crouchT || 0) > 0.4 && taOk(cf)) ? cf : chFrame('player', dir, p.animFrame);
     if (pfIm) {
-      const w = 96 * (isDucking ? 1.18 : 1), h = 96 * (isDucking ? 0.62 : 1);
-      drawChImg(pfIm, p.x + PF_PLAYER_W / 2 - w / 2, p.y + PF_PLAYER_H - h + 8, w, h);
+      const sz = 72;
+      drawChImg(pfIm, p.x + PF_PLAYER_W / 2 - sz / 2, p.y + PF_PLAYER_H - sz + 6, sz, sz);
     } else {
       ctx.fillStyle = '#ffe066';
       ctx.fillRect(p.x, p.y, PF_PLAYER_W, PF_PLAYER_H);
@@ -2201,7 +2192,6 @@ function renderTraining() {
     ctx.fillText(`Cleared: ${t.cleared}/${t.level.obstacles.length}  Time: ${t.elapsed.toFixed(1)}s`, 10, PF_VIEW_TOP - 20);
   }
   ctx.textAlign = 'center';
-  ctx.fillText(drillNames[t.drillType], canvas.width / 2, PF_VIEW_TOP - 20);
 
   drawButton(canvas.width - 90, PF_VIEW_TOP - 36, 80, 30, 'Leave', () => { trainingState = null; goToScene('HUB'); }, '#5c2e2e', 10);
 
@@ -2764,10 +2754,10 @@ function wrapAndDrawCentered(text, cx, y, maxWidth, lineHeight) {
 let fkState = null;
 let fkReturnScene = 'HUB'; // where Leave/completion sends you back to — hub normally, match when triggered from a match event
 
-const FK_GOAL_Y = 130;
+const FK_GOAL_Y = 240;
 const FK_GOAL_LEFT = 60, FK_GOAL_RIGHT = 300; // goal mouth, posts at these x's
-const FK_WALL_Y = 270;
-const FK_BALL_START_Y = 560;
+const FK_WALL_Y = 335;
+const FK_BALL_START_Y = 428;
 const FK_BALL_START_X = 180;
 const FK_AIM_MIN = 20, FK_AIM_MAX = 340;      // you can aim well wide of the posts, on purpose
 const FK_CURVE_RANGE = 150;                    // max lateral bend, either direction
@@ -2778,7 +2768,7 @@ const FK_HELPER_ATTEMPTS = 5;                  // all attempts show the green zo
 // drawn on screen and what's checked for scoring, so there's never a mismatch between them
 const FK_POWER_GOOD_LO = 52, FK_POWER_GOOD_HI = 62;
 const FK_CURVE_GOOD_HALF = 15; // +/- around the curve that lands dead centre
-const FK_GOAL_SPRITE = loadSprite('fk_goal', 'prop-goal-white.png');
+const FK_GOAL_SPRITE = loadSprite('fk_goal', 'art/train/goal.png');
 const FK_DUMMY_SPRITE = loadSprite('fk_dummy', 'furniture-training-dummy.png');
 
 function newFreeKickRun(attempts = FK_ATTEMPTS, onComplete = null) {
@@ -2932,7 +2922,7 @@ function renderFreeKick() {
 
   // goal
   if (FK_GOAL_SPRITE.complete && FK_GOAL_SPRITE.naturalWidth > 0) {
-    const gw = FK_GOAL_RIGHT - FK_GOAL_LEFT + 30, gh = gw * (157 / 245);
+    const gw = 240, gh = gw * (80 / 128);
     ctx.drawImage(FK_GOAL_SPRITE, (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - gw / 2, FK_GOAL_Y - gh + 20, gw, gh);
   }
 
@@ -2947,13 +2937,7 @@ function renderFreeKick() {
   }
 
   // ball
-  ctx.fillStyle = '#fff';
-  ctx.beginPath();
-  ctx.arc(t.ball.x, t.ball.y, 8, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#333';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
+  taBall(t.ball.x, t.ball.y, 22);
 
   // HUD
   ctx.fillStyle = 'rgba(0,0,0,0.5)';
@@ -3420,7 +3404,7 @@ function renderMatch() {
     ctx.fillText(s.isChance ? `A cross whips in — ${getPlayerName()}, go for goal!` : `A cross comes in — HEAD IT, ${getPlayerName()}!`, canvas.width / 2, 220);
 
     if (s.isChance) {
-      const goalImg = loadSprite('fk_goal', 'prop-goal-white.png');
+      const goalImg = loadSprite('fk_goal', 'art/train/goal.png');
       if (goalImg.complete && goalImg.naturalWidth > 0) {
         const gw = 200, gh = gw * (157 / 245);
         ctx.drawImage(goalImg, canvas.width / 2 - gw / 2, 30, gw, gh);
@@ -3463,7 +3447,7 @@ function renderMatch() {
     ctx.fillText(cleanThroughText, canvas.width / 2, 172);
 
     // goal, with a keeper (opposition sprite, placeholder until a dedicated one exists)
-    const goalImg = loadSprite('fk_goal', 'prop-goal-white.png');
+    const goalImg = loadSprite('fk_goal', 'art/train/goal.png');
     if (goalImg.complete && goalImg.naturalWidth > 0) ctx.drawImage(goalImg, goalX, goalY, gw, gh);
     const keeperIm = chFrame('keeper', 'down', 0);
     if (keeperIm) ctx.drawImage(keeperIm, canvas.width / 2 - 48, goalY + gh - 96 + 6, 96, 96);
@@ -3495,9 +3479,7 @@ function renderMatch() {
     }
     const bt = s.resolved ? s.travelT : 0;
     const ballPos = { x: ballStart.x + (ballTarget.x - ballStart.x) * bt, y: ballStart.y + (ballTarget.y - ballStart.y) * bt };
-    ctx.fillStyle = '#fff';
-    ctx.beginPath(); ctx.arc(ballPos.x, ballPos.y, 8, 0, Math.PI * 2); ctx.fill();
-    ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.stroke();
+    taBall(ballPos.x, ballPos.y, 20);
 
     if (!s.resolved) {
       drawButton(canvas.width / 2 - 100, 360, 200, 50, 'SHOOT!', () => {}, '#3d5c3d', 13);
