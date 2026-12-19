@@ -1,0 +1,3702 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>Football Career</title>
+<style>
+  html, body {
+    margin: 0;
+    background: #0d0d18;
+    color: #eee;
+    font-family: 'Courier New', monospace;
+    overflow: hidden;
+    height: 100%;
+  }
+  #wrapper {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    height: 100vh;
+    height: 100dvh;
+  }
+  #gameCanvas {
+    display: block;
+    background: #222;
+    image-rendering: pixelated;
+    image-rendering: crisp-edges;
+    touch-action: none;
+  }
+  #nameInput {
+    display: none;
+    position: absolute;
+    box-sizing: border-box;
+    font-family: 'Courier New', monospace;
+    background: #111;
+    color: #ffd23f;
+    border: 2px solid #aaa;
+    text-align: center;
+    outline: none;
+  }
+</style>
+</head>
+<body>
+<div id="wrapper">
+  <canvas id="gameCanvas" width="360" height="640"></canvas>
+  <input id="nameInput" type="text" maxlength="16" autocomplete="off" autocapitalize="words" placeholder="Your name">
+</div>
+
+<script>
+/* =========================================================
+   FOOTBALL CAREER — STEPS 1 & 2
+   Framework, save system, standard debug layer, and the
+   real hub (zones, NPCs, dialogue engine, the Agent).
+
+   Logical canvas resolution is a fixed 360x640 (portrait).
+   The canvas is scaled via CSS to fill whatever screen it's
+   on, so drawing code below always works in the same
+   360x640 coordinate space regardless of device.
+
+   To ship the "full build": set DEBUG_MODE to false below.
+   ========================================================= */
+
+const DEBUG_MODE = true; // <-- flip to false for full build
+
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const SAVE_KEY = 'football_career_save_v1';
+
+// ---------- Responsive scaling ----------
+function resizeCanvas() {
+  const targetRatio = canvas.width / canvas.height;
+  const w = window.innerWidth, h = window.innerHeight;
+  let displayW, displayH;
+  if (w / h > targetRatio) {
+    displayH = h;
+    displayW = h * targetRatio;
+  } else {
+    displayW = w;
+    displayH = w / targetRatio;
+  }
+  canvas.style.width = displayW + 'px';
+  canvas.style.height = displayH + 'px';
+}
+window.addEventListener('resize', resizeCanvas);
+resizeCanvas();
+
+// ---------- Calendar: day of week + task time ----------
+const DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+function getDayType(dayIndex) {
+  if (dayIndex === 2 || dayIndex === 4) return 'training'; // Tuesday, Thursday
+  if (dayIndex === 6) return 'match'; // Saturday
+  return 'hub';
+}
+
+// ---------- Default save shape ----------
+function defaultSave() {
+  return {
+    playerName: '',
+    soundOn: true,
+    chapter: 'preseason',
+    season: 1,
+    week: 0,
+    dayIndex: 0,
+    hoursUsedToday: 0,
+    club: 'Local FC',
+    level: 1,
+
+    sportingStats: {
+      pace: 0, stamina: 0, passing: 0, vision: 0,
+      heading: 0, shooting: 0, setPieces: 0, strength: 0
+    },
+    relationshipStats: {
+      teammates: 0, manager: 0, fans: 0
+    },
+    perks: [],
+    buzz: 0,
+    seasonGoals: 0, seasonAssists: 0,
+    clubGoals: 0, clubAssists: 0, // running totals at the current club
+    clubHistory: [], // past clubs: [{club, goals, assists}] — filled in whenever a transfer happens
+    seasonHistory: [], // past seasons: [{season, goals, assists}] — filled in whenever a season ends
+    league: null, // generated lazily on first access via getLeague()
+    matchPlayedThisWeek: false,
+    stamina: 100,
+
+    currentTaskId: { manager: null, teammates: null, fans: null },
+    taskStarted: { manager: false, teammates: false, fans: false },
+    introSteps: { manager: false, teammate: false, fan: false, kitman: false },
+    introDone: false,
+    agentLastStage: null,
+    agentTrainingExplained: false,
+    agentDrillsExplained: false,
+    agentLeagueExplained: false,
+    agentMatchExplained: false,
+    activeFetch: null,
+
+    unlockedZones: ['managerOffice', 'trainingPitch', 'fanZone'],
+    createdAt: Date.now()
+  };
+}
+
+let saveData = null;
+
+function saveGame() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify(saveData));
+    return true;
+  } catch (e) {
+    console.error('Save failed:', e);
+    return false;
+  }
+}
+
+function loadGame() {
+  try {
+    const raw = localStorage.getItem(SAVE_KEY);
+    const base = defaultSave();
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      saveData = {
+        ...base,
+        ...parsed,
+        sportingStats: { ...base.sportingStats, ...(parsed.sportingStats || {}) },
+        relationshipStats: { ...base.relationshipStats, ...(parsed.relationshipStats || {}) },
+        currentTaskId: { ...base.currentTaskId, ...(parsed.currentTaskId || {}) },
+        taskStarted: { ...base.taskStarted, ...(parsed.taskStarted || {}) },
+        introSteps: { ...base.introSteps, ...(parsed.introSteps || {}) }
+      };
+    } else {
+      saveData = base;
+    }
+    saveGame();
+  } catch (e) {
+    console.error('Load failed, starting fresh:', e);
+    saveData = defaultSave();
+  }
+}
+
+function resetSave() {
+  saveData = defaultSave();
+  saveGame();
+}
+
+function recordGoal() {
+  saveData.seasonGoals++;
+  saveData.clubGoals++;
+}
+function recordAssist() {
+  saveData.seasonAssists++;
+  saveData.clubAssists++;
+}
+// archives the current season's totals and starts a fresh one — not yet wired to
+// an actual trigger since season-end/promotion isn't built, but ready for when it is
+function archiveSeason() {
+  saveData.seasonHistory.push({ season: saveData.season, goals: saveData.seasonGoals, assists: saveData.seasonAssists });
+  saveData.seasonGoals = 0;
+  saveData.seasonAssists = 0;
+  saveData.season++;
+  saveGame();
+}
+
+function getPlayerName() {
+  return (saveData.playerName && saveData.playerName.trim()) || 'You';
+}
+// regular verb, 3rd person when a real name is set ("Sam finds"), 2nd person when
+// falling back to "You" ("You find") — covers the common find/keep/recycle-style cases
+function pconj(verb) {
+  return saveData.playerName && saveData.playerName.trim() ? verb : verb.replace(/s$/, '');
+}
+
+let titleState = { enteringName: false };
+
+function showNameInput() {
+  const input = document.getElementById('nameInput');
+  const rect = canvas.getBoundingClientRect();
+  const scale = rect.width / canvas.width;
+  input.style.left = (rect.left + 60 * scale) + 'px';
+  input.style.top = (rect.top + 258 * scale) + 'px';
+  input.style.width = (240 * scale) + 'px';
+  input.style.height = (36 * scale) + 'px';
+  input.style.fontSize = Math.max(12, 16 * scale) + 'px';
+  input.style.borderRadius = (4 * scale) + 'px';
+  input.style.display = 'block';
+  input.value = '';
+  input.focus();
+}
+function hideNameInput() {
+  const input = document.getElementById('nameInput');
+  input.style.display = 'none';
+  input.blur();
+}
+function confirmName() {
+  const input = document.getElementById('nameInput');
+  const name = input.value.trim().slice(0, 16) || 'Player';
+  resetSave();
+  saveData.playerName = name;
+  saveGame();
+  hideNameInput();
+  titleState.enteringName = false;
+  goToScene('HUB');
+}
+function cancelNameEntry() {
+  titleState.enteringName = false;
+  hideNameInput();
+}
+
+function renderTitle() {
+  ctx.fillStyle = '#14231a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (imgOk(ART.stadium)) { ctx.fillStyle = '#3a4f8c'; ctx.fillRect(0, 0, canvas.width, 80); ctx.drawImage(ART.stadium, 4, 80, 352, 512); ctx.fillStyle = '#16301a'; ctx.fillRect(0, 592, canvas.width, 48); }
+  else drawMatchPitch('circle', 0, canvas.height);
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 24px monospace';
+  ctx.fillText('FOOTBALL', canvas.width / 2, 160);
+  ctx.fillText('CAREER', canvas.width / 2, 194);
+
+  if (titleState.enteringName) {
+    ctx.font = '12px monospace';
+    ctx.fillText('Name your player:', canvas.width / 2, 244);
+    // the actual text field is a real DOM input, positioned over this spot by showNameInput()
+    drawButton(canvas.width / 2 - 80, 310, 160, 36, 'Confirm', confirmName, '#2e4d2e');
+    drawButton(canvas.width / 2 - 80, 356, 160, 30, 'Cancel', cancelNameEntry, '#5c2e2e', 10);
+    return;
+  }
+
+  ctx.font = '11px monospace';
+  if (saveData.playerName) {
+    ctx.fillText(`Welcome back, ${saveData.playerName}`, canvas.width / 2, 250);
+  }
+  drawButton(canvas.width / 2 - 90, 280, 180, 36, 'Continue Career', () => goToScene('HUB'), '#2e4d2e');
+  drawButton(canvas.width / 2 - 90, 326, 180, 32, 'New Career', () => { titleState.enteringName = true; showNameInput(); }, '#3d3d5c', 10);
+
+  drawButton(canvas.width / 2 - 90, 400, 180, 30, `Sound: ${saveData.soundOn ? 'ON' : 'OFF'}`, () => { saveData.soundOn = !saveData.soundOn; saveGame(); }, '#3d3d5c', 10);
+}
+
+function advanceTime(hours) {
+  saveData.hoursUsedToday = Math.min(8, saveData.hoursUsedToday + hours);
+  saveGame();
+}
+
+function nextDay() {
+  saveData.dayIndex = (saveData.dayIndex + 1) % 7;
+  if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; }
+  saveData.hoursUsedToday = 0;
+  saveGame();
+  goToScene('HUB');
+}
+
+
+// ---------- New art: PixelLab 32px characters (drawn 1x in hub, 2x on action screens) ----------
+function artImg(src) { const i = new Image(); i.src = src; return i; }
+const ART_DIR = { up: 'north', left: 'west', down: 'south', right: 'east' };
+const ART_FOLDER = { player: 'player', manager: 'npc', deano: 'npc', sheila: 'npc', baz: 'npc' };
+const CH = {};
+function artChar(name) {
+  if (CH[name]) return CH[name];
+  const folder = ART_FOLDER[name] || 'sprites';
+  const c = { name, hasWalk: name === 'player', idle: {}, walk: {} };
+  for (const d of ['south', 'east', 'north', 'west']) {
+    c.idle[d] = artImg(name === 'player' ? `art/player/idle-${d}.png` : `art/${folder}/${name}-${d}.png`);
+    if (c.hasWalk) { c.walk[d] = []; for (let i = 0; i < 6; i++) c.walk[d].push(artImg(`art/player/walk-${d}-${i}.png`)); }
+  }
+  CH[name] = c;
+  return c;
+}
+function imgOk(im) { return im && im.complete && im.naturalWidth > 0; }
+// raw 32px frame for a character: dir is up/left/down/right, frame>0 walks (player only)
+function chFrame(name, dir, frame) {
+  const c = artChar(name), d = ART_DIR[dir] || dir;
+  const im = (c.hasWalk && frame > 0) ? c.walk[d][(frame - 1) % 6] : c.idle[d];
+  return imgOk(im) ? im : null;
+}
+// LPC-compatible 576x768 sheet (9 cols x 12 rows of 64px cells, walk rows 8-11) built from the new
+// art at 2x, so older draw calls that sample sheet cells keep working.
+const SHEETS = {};
+function charSheet(name) {
+  if (SHEETS[name]) return SHEETS[name];
+  const cv = document.createElement('canvas');
+  cv.width = 576; cv.height = 768; cv.complete = false; cv.naturalWidth = 0; cv._c = artChar(name);
+  SHEETS[name] = cv;
+  return cv;
+}
+function artTick() {
+  for (const k in SHEETS) {
+    const cv = SHEETS[k];
+    if (cv.complete) continue;
+    const c = cv._c, ims = [];
+    for (const d of ['south', 'east', 'north', 'west']) { ims.push(c.idle[d]); if (c.hasWalk) ims.push(...c.walk[d]); }
+    if (!ims.every(imgOk)) continue;
+    const g = cv.getContext('2d'); g.imageSmoothingEnabled = false;
+    const rows = { 8: 'north', 9: 'west', 10: 'south', 11: 'east' };
+    for (const r in rows) for (let f = 0; f < 9; f++) {
+      const im = (c.hasWalk && f > 0) ? c.walk[rows[r]][(f - 1) % 6] : c.idle[rows[r]];
+      g.drawImage(im, f * 64, r * 64, 64, 64);
+    }
+    cv.complete = true; cv.naturalWidth = 576;
+  }
+}
+const SPRITE_SHIM = {
+  'character-sprite-player-white-messy-hair.png': 'player',
+  'character-sprite-manager1-brown-jacket-beard.png': 'manager',
+  'character-sprite-deano-black-dreadlocks.png': 'deano',
+  'character-sprite-sheila-blonde-ponytail.png': 'sheila',
+  'character-sprite-kitman-bald-red-kit.png': 'baz',
+  'character-sprite-opposition.png': 'opp1'
+};
+const ART = {
+  grassA: artImg('art/grass-a.png'), grassB: artImg('art/grass-b.png'), path: artImg('art/path.png'),
+  office: artImg('art/props/office.png'), training: artImg('art/props/training.png'),
+  fanzone: artImg('art/props/fanzone.png'), kitroom: artImg('art/props/kitroom.png'),
+  tree: artImg('art/props/tree.png'), fence: artImg('art/props/fence.png'),
+  bench: artImg('art/props/bench.png'), lamp: artImg('art/props/lamp.png'),
+  stadium: artImg('art/bg-stadium.png'),
+  int_manager: artImg('art/interiors/manager.png'), int_teammate: artImg('art/interiors/teammate.png'),
+  int_fan: artImg('art/interiors/fan.png'), int_kitman: artImg('art/interiors/kitman.png')
+};
+
+const spriteCache = {};
+function loadSprite(name, src) {
+  if (SPRITE_SHIM[src]) return charSheet(SPRITE_SHIM[src]);
+  if (spriteCache[name]) return spriteCache[name];
+  const img = new Image();
+  img.src = src;
+  spriteCache[name] = img;
+  return img;
+}
+
+const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE'];
+let currentScene = 'TITLE';
+let buttons = [];
+
+function goToScene(name) {
+  if (!SCENES.includes(name)) return;
+  if (name !== 'TITLE') {
+    const input = document.getElementById('nameInput');
+    if (input) input.style.display = 'none';
+  }
+  currentScene = name;
+}
+
+canvas.addEventListener('click', (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  const x = (e.clientX - rect.left) * scaleX;
+  const y = (e.clientY - rect.top) * scaleY;
+
+  for (const b of buttons) {
+    if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
+      b.onClick();
+      return;
+    }
+  }
+  if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !interiorZoneId) {
+    setPlayerTarget(x, y);
+  }
+});
+
+function drawButton(x, y, w, h, label, onClick, color = '#3d3d5c', fontSize = 12) {
+  ctx.fillStyle = color;
+  ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#8888aa';
+  ctx.strokeRect(x, y, w, h);
+  ctx.fillStyle = '#fff';
+  ctx.font = `${fontSize}px monospace`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, x + w / 2, y + h / 2);
+  buttons.push({ x, y, w, h, onClick });
+}
+
+function drawScenePlaceholder(label, bg) {
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#fff';
+  ctx.font = '18px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText(label, canvas.width / 2, 60);
+}
+
+// Hub is split into two connected areas: manager/training, and fan/kitman.
+// Each area reuses the same two "slots" (left/right) for its zones.
+const SLOT = {
+  left:  { x: 10,  y: 160, w: 160, h: 170, npc: { x: 90,  y: 230 } },
+  right: { x: 190, y: 160, w: 160, h: 170, npc: { x: 270, y: 230 } }
+};
+const ZONES = [
+  { id: 'manager',  area: 0, slot: 'left',  label: "Manager's Office", color: '#33334d', dot: '#8899ff',
+    sprite: loadSprite('manager', 'character-sprite-manager1-brown-jacket-beard.png'),
+    building: loadSprite('building_manager', 'building-sprite-manager-brick-house.png'),
+    floor: loadSprite('floor_wood', 'tile-floor-wood-interior.png') },
+  { id: 'teammate', area: 0, slot: 'right', label: 'Training Pitch',    color: '#2e4d2e', dot: '#8fdc8f',
+    sprite: loadSprite('deano', 'character-sprite-deano-black-dreadlocks.png'),
+    building: loadSprite('building_training', 'building-sprite-training-brick-house-large.png'),
+    floor: loadSprite('floor_wood', 'tile-floor-wood-interior.png') },
+  { id: 'fan',      area: 1, slot: 'left',  label: 'Fan Zone',          color: '#4d3a2e', dot: '#f2c464',
+    sprite: loadSprite('sheila', 'character-sprite-sheila-blonde-ponytail.png'),
+    building: loadSprite('building_fan', 'building-sprite-fanzone-navy-hut.png'),
+    floor: loadSprite('floor_cobble', 'tile-floor-cobble-interior.png') },
+  { id: 'kitman',   area: 1, slot: 'right', label: 'Kit Room',          color: '#3a3a3a', dot: '#bbbbbb',
+    sprite: loadSprite('kitman', 'character-sprite-kitman-bald-red-kit.png'),
+    building: loadSprite('building_kitman', 'building-sprite-kitman-brick-hut.png'),
+    floor: loadSprite('floor_stone', 'tile-floor-stone-interior.png') }
+];
+// One shared scale for every building, so the small hut genuinely reads as
+// smaller than the medium/large houses rather than each filling its slot.
+const BUILDING_SCALE = 0.95;
+
+// Ground tiles for the hub exterior (borderless crops so they tile continuously,
+// not the framed "icon" versions which show visible grid seams when repeated).
+const GROUND_TILES = {
+  grass: loadSprite('ground_grass', 'tile-grass-overworld.png'),
+  dirt: loadSprite('ground_dirt', 'tile-path-overworld.png')
+};
+const patternCache = {};
+function tiledFill(img, key, x, y, w, h, fallbackColor) {
+  if (!(img.complete && img.naturalWidth > 0)) {
+    ctx.fillStyle = fallbackColor;
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  if (!patternCache[key]) {
+    patternCache[key] = ctx.createPattern(img, 'repeat');
+  }
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.fillStyle = patternCache[key];
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+function zoneRect(z) {
+  const s = SLOT[z.slot];
+  return { x: s.x, y: s.y, w: s.w, h: s.h, npc: s.npc };
+}
+
+let hubArea = 0; // 0 = Manager's Office + Training Pitch, 1 = Fan Zone + Kit Room
+const PATH_Y = 500, PATH_H = 40;
+function pathLabel() {
+  return hubArea === 0 ? "Path to Fan Zone & Kit Room \u25BC" : "Path to Manager's Office & Training Pitch \u25B2";
+}
+// A bold, unmissable arrow on the path strip — points right on screen 1
+// (toward Fan Zone/Kit Room), left on screen 2 (back toward Manager's/Training).
+function drawPathArrow(pointRight) {
+  const cy = PATH_Y + PATH_H / 2;
+  const size = 14;
+  const cx = pointRight ? canvas.width - 34 : 34;
+  ctx.fillStyle = '#ffdd77';
+  ctx.strokeStyle = '#3a2a10';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  if (pointRight) {
+    ctx.moveTo(cx - size / 2, cy - size);
+    ctx.lineTo(cx + size / 2, cy);
+    ctx.lineTo(cx - size / 2, cy + size);
+  } else {
+    ctx.moveTo(cx + size / 2, cy - size);
+    ctx.lineTo(cx - size / 2, cy);
+    ctx.lineTo(cx + size / 2, cy + size);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+}
+
+function checkPathTransition() {
+  if (player.y >= PATH_Y && player.y <= PATH_Y + PATH_H) {
+    hubArea = 1 - hubArea;
+    const newY = PATH_Y - 30; // land just above the path, not up near the buildings
+    const mirroredX = Math.max(10, Math.min(350, canvas.width - player.x)); // exit right, enter left (and vice versa)
+    player.y = newY; player.ty = newY;
+    player.x = mirroredX; player.tx = mirroredX;
+  }
+}
+
+let player = { x: 180, y: 280, tx: 180, ty: 280, speed: 160, animFrame: 0, animTimer: 0, facing: 'down' };
+let lastMoveTick = performance.now();
+
+// Main player sprite: full 4-direction walk cycle (up/left/down/right), 9 frames each, 64x64 cells.
+const playerSprite = loadSprite('player', 'character-sprite-player-white-messy-hair.png');
+const PLAYER_CELL = 64;
+const PLAYER_WALK_FRAMES = 9;
+const WALK_ROW = { up: 8, left: 9, down: 10, right: 11 };
+
+function updatePlayer() {
+  const now = performance.now();
+  const dt = (now - lastMoveTick) / 1000;
+  lastMoveTick = now;
+  const dx = player.tx - player.x, dy = player.ty - player.y;
+  const dist = Math.hypot(dx, dy);
+  if (dist > 2) {
+    const step = Math.min(dist, player.speed * dt);
+    player.x += (dx / dist) * step;
+    player.y += (dy / dist) * step;
+
+    // face whichever axis is dominant for this movement
+    if (Math.abs(dx) > Math.abs(dy)) {
+      player.facing = dx > 0 ? 'right' : 'left';
+    } else {
+      player.facing = dy > 0 ? 'down' : 'up';
+    }
+
+    player.animTimer += dt;
+    if (player.animTimer > 0.08) {
+      player.animTimer = 0;
+      player.animFrame = (player.animFrame + 1) % PLAYER_WALK_FRAMES;
+    }
+  } else {
+    player.animFrame = 0; // idle pose (first frame of the current facing row)
+    player.animTimer = 0;
+  }
+}
+
+function setPlayerTarget(x, y) {
+  player.tx = Math.max(10, Math.min(350, x));
+  player.ty = Math.max(162, Math.min(536, y));
+}
+
+let dialogue = null;
+
+function openDialogue(npcId, name, lines, extra = {}) {
+  dialogue = Object.assign({ npcId, name, lines, lineIndex: 0, taskDef: null, showTask: false }, extra);
+}
+
+function advanceDialogue() {
+  if (!dialogue) return;
+  if (dialogue.lineIndex < dialogue.lines.length - 1) {
+    dialogue.lineIndex++;
+  } else if (dialogue.taskDef && !dialogue.showTask) {
+    dialogue.showTask = true;
+  } else {
+    closeDialogue();
+  }
+}
+
+function closeDialogue() {
+  if (dialogue && dialogue.introStepOnClose) {
+    saveData.introSteps[dialogue.introStepOnClose] = true;
+    saveGame();
+    checkIntroComplete();
+  }
+  dialogue = null;
+}
+
+function checkIntroComplete() {
+  const s = saveData.introSteps;
+  if (s.manager && s.teammate && s.fan) saveData.introDone = true;
+  saveGame();
+}
+
+const CLOSING_LINES = {
+  manager: "Good stuff. That's noted — see you out on the grass.",
+  teammate: "Cheers for that, appreciate it.",
+  fan: "Brilliant! The fans are going to adore you."
+};
+
+function resolveTask() {
+  const t = dialogue.taskDef;
+  advanceTime(t.hours);
+  if (t.track) saveData.relationshipStats[t.track] = (saveData.relationshipStats[t.track] || 0) + t.relGain;
+  if (t.staminaDelta) saveData.stamina = Math.max(0, Math.min(100, saveData.stamina + t.staminaDelta));
+  if (t.introStep) saveData.introSteps[t.introStep] = true;
+  if (t.track) {
+    markTaskEngaged(t.track);
+    if (!t.introStep && saveData.currentTaskId[t.track]) pickTaskForTrack(t.track, saveData.currentTaskId[t.track]);
+  }
+  saveGame();
+  checkIntroComplete();
+  dialogue.lines = [...dialogue.lines, t.closingLine || CLOSING_LINES[dialogue.npcId] || 'Cheers for that.'];
+  dialogue.lineIndex = dialogue.lines.length - 1;
+  dialogue.taskDef = null;
+  dialogue.showTask = false;
+}
+
+const NPC_DISPLAY_NAME = { manager: 'The Manager', teammate: 'Deano', fan: 'Sheila', kitman: 'Baz' };
+const TRACK_NPC = { manager: 'manager', teammates: 'teammate', fans: 'fan' };
+
+// Weekly task pools — one of these is "live" per track at a time. Completing a
+// task immediately offers a fresh one; anything never engaged with gets swapped
+// for a different one at the next week boundary (but can be picked again later).
+const TASK_POOLS = {
+  manager: [
+    { id: 'sponsors', hours: 3, staminaDelta: -6, relGain: 3, type: 'choice',
+      lines: ["The gaffer wants you to spend twenty minutes with a club sponsor at training — look interested."],
+      choices: ['Ask about their business', 'Talk football, keep it light'],
+      closingLine: "Good stuff, they were made up with that. Appreciate you doing it." },
+    { id: 'tactics', hours: 2, staminaDelta: -5, relGain: 2, type: 'choice',
+      lines: ["Got five minutes? Want to run through the shape for Saturday with you."],
+      choices: ['Focus on staying compact', 'Focus on pressing high'],
+      closingLine: "Good, that's the picture I wanted in your head. See you out there." },
+    { id: 'press', hours: 2, staminaDelta: -4, relGain: 3, type: 'choice',
+      lines: ["Local reporter wants a quick word after training. Nothing heavy."],
+      choices: ['Play it safe', 'Say something bold'],
+      closingLine: "Read well, that. Cheers for handling it." },
+    { id: 'kitrun', hours: 1, staminaDelta: -8, relGain: 3, type: 'acceptFetch',
+      lines: ["Training bibs have gone walkabout again. Fancy tracking them down?"],
+      npcId: 'manager', itemName: 'the missing training bibs', foundLine: "Good find. Bring those back and we're sorted." },
+    { id: 'contract', hours: 6, staminaDelta: -10, relGain: 5, type: 'choice',
+      lines: ["Got a minute? Want an early word about how you see your progress here."],
+      choices: ['Ask for more responsibility', "Say you're happy to work hard and earn it"],
+      closingLine: "Good chat. Let's keep building on that." }
+  ],
+  teammates: [
+    { id: 'movehouse', hours: 2, staminaDelta: -12, relGain: 3, type: 'acceptFetch',
+      lines: ["One of the lads is moving house this weekend — could use a hand. A box went missing on the way, mind having a look?"],
+      npcId: 'teammate', itemName: 'the missing box', foundLine: "Legend. That had all his boots in it too." },
+    { id: 'fiveaside', hours: 2, staminaDelta: -10, relGain: 2, type: 'quiz',
+      lines: ["Quick five-a-side before training winds down — you in?"],
+      question: 'Pick a side.', options: ['Reds', 'Blues', "Whoever's short a player"],
+      closingLine: "Good game, that. Same again next time." },
+    { id: 'newsigning', hours: 2, staminaDelta: -4, relGain: 3, type: 'choice',
+      lines: ["New lad just walked in, looks a bit lost."],
+      choices: ['Show him around yourself', 'Point him to the kit man'],
+      closingLine: "Nice one, he seemed a lot more settled after that." },
+    { id: 'injured', hours: 2, staminaDelta: -3, relGain: 3, type: 'choice',
+      lines: ["One of the lads is out with a knock, might be worth a visit."],
+      choices: ['Bring something to cheer him up', 'Just pop by for a chat'],
+      closingLine: "That meant a lot to him, cheers for going." },
+    { id: 'prank', hours: 1, staminaDelta: -3, relGain: 2, type: 'choice',
+      lines: ["Dressing room's cooking up a prank on someone. You in or out?"],
+      choices: ['Join in', 'Stay out of it'],
+      closingLine: "Ha, classic. Good laugh in there today." }
+  ],
+  fans: [
+    { id: 'autographs', hours: 2, staminaDelta: -6, relGain: 3, type: 'quiz',
+      lines: ["Decent queue's built up outside for autographs."],
+      question: "Shirts, or the kid at the front's programme first?", options: ['Shirts first', "Kid's programme first", "Whatever's quickest"],
+      closingLine: "Everyone got sorted, they were buzzing. Nice one." },
+    { id: 'tour', hours: 2, staminaDelta: -8, relGain: 3, type: 'acceptFetch',
+      lines: ["Giving a stadium tour to some junior fans today — one of them's wandered off, mind finding them?"],
+      npcId: 'fan', itemName: 'the wandered-off junior fan', foundLine: "There you are! Panic over. Cheers for that." },
+    { id: 'school', hours: 3, staminaDelta: -5, relGain: 3, type: 'choice',
+      lines: ["Local school asked if you'd come talk to the kids."],
+      choices: ['Tell them about training life', 'Talk about how you got started'],
+      closingLine: "That went down brilliantly, the kids loved it." },
+    { id: 'forum', hours: 2, staminaDelta: -4, relGain: 3, type: 'choice',
+      lines: ["There's a fan forum Q&A this evening, nothing too scripted."],
+      choices: ['Answer honestly, even the tough ones', 'Keep answers safe and short'],
+      closingLine: "Good session, the fans appreciated you showing up for it." },
+    { id: 'funrun', hours: 3, staminaDelta: -10, relGain: 3, type: 'quiz',
+      lines: ["Club's charity fun-run is on — fans love seeing players there."],
+      question: 'How do you pace it?', options: ['Go out fast', 'Steady the whole way', 'Save it for a sprint finish'],
+      closingLine: "Great turnout, brilliant seeing you out there with everyone." }
+  ]
+};
+
+function pickTaskForTrack(track, excludeId) {
+  const pool = TASK_POOLS[track];
+  const options = pool.filter(t => t.id !== excludeId);
+  const chosen = (options.length ? options : pool)[Math.floor(Math.random() * (options.length ? options.length : pool.length))];
+  saveData.currentTaskId[track] = chosen.id;
+  saveData.taskStarted[track] = false;
+  saveGame();
+  return chosen;
+}
+function getTrackTask(track) {
+  const id = saveData.currentTaskId[track];
+  const existing = id && TASK_POOLS[track].find(t => t.id === id);
+  return existing || pickTaskForTrack(track, null);
+}
+function markTaskEngaged(track) {
+  saveData.taskStarted[track] = true;
+  saveGame();
+}
+// called at the start of each new week — anything never engaged with this
+// past week gets swapped for a different task; anything in progress (a fetch
+// quest you accepted but haven't found yet) is left alone
+function weeklyTaskRefresh() {
+  for (const track of ['manager', 'teammates', 'fans']) {
+    const inProgress = saveData.activeFetch && saveData.activeFetch.track === track;
+    if (!saveData.taskStarted[track] && !inProgress) {
+      pickTaskForTrack(track, saveData.currentTaskId[track]);
+    }
+  }
+}
+
+const MANAGER_LINES = [
+  "Right, you must be the new signing. I'm the Manager here — some call me Gaffer, most just call me boss.",
+  "I run a tight ship. Turn up, work hard, and we'll get along fine.",
+  "Before you get carried away with the fancy stuff, I want you understanding how we set up. Fancy a look at the tactics board with me?"
+];
+const TEAMMATE_LINES = [
+  "Alright, new lad! Name's Deano — been here longer than the goalposts.",
+  "Don't mind the Gaffer, bark's worse than his bite. Mostly.",
+  "Listen, I can't find my lucky boot anywhere. Could you have a look around the ground for me?"
+];
+const FAN_LINES = [
+  "Ooh, you're the one everyone's talking about! I'm Sheila, I run the supporters' trust.",
+  "The fans'll love you if you learn a few names early doors."
+];
+const KITMAN_LINES = [
+  "Oh, it's you. Baz — kit man, groundskeeper, and unofficial therapist round here.",
+  "Numbers on these shirts are a right state. Fancy telling me which one looks odd?",
+  "...Nah, don't worry about it, I'll sort it. Just wanted to see if you were paying attention."
+];
+
+const HUB_ZONES = ['manager', 'teammate', 'fan', 'kitman'];
+
+function startFetchQuest(t) {
+  const hiddenZone = HUB_ZONES[Math.floor(Math.random() * HUB_ZONES.length)];
+  saveData.activeFetch = {
+    track: t.track, npcId: t.npcId, relGain: t.relGain, staminaDelta: t.staminaDelta,
+    hiddenZone, found: false,
+    itemName: t.itemName || 'lucky boot', foundLine: t.foundLine || 'Found it! Nice one.',
+    introStep: t.introStep || null
+  };
+  if (t.track) markTaskEngaged(t.track);
+  saveGame();
+}
+
+function completeFetch() {
+  const f = saveData.activeFetch;
+  saveData.relationshipStats[f.track] = (saveData.relationshipStats[f.track] || 0) + f.relGain;
+  saveData.stamina = Math.max(0, Math.min(100, saveData.stamina + f.staminaDelta));
+  if (f.introStep) saveData.introSteps[f.introStep] = true;
+  saveData.activeFetch = null;
+  markTaskEngaged(f.track);
+  if (!f.introStep && saveData.currentTaskId[f.track]) pickTaskForTrack(f.track, saveData.currentTaskId[f.track]);
+  saveGame();
+  checkIntroComplete();
+  openDialogue(f.npcId, NPC_DISPLAY_NAME[f.npcId] || 'Them', [f.foundLine]);
+}
+
+const ZONE_FLAVOR = {
+  manager: "Just tactics boards and cold coffee cups.",
+  teammate: "Cones, bibs, and someone's spare shin pads.",
+  fan: "Old programmes and a box of scarves.",
+  kitman: "Rows of boots, half of them odd sizes."
+};
+
+function lookAround(zoneId) {
+  advanceTime(1);
+  let msg;
+  if (saveData.activeFetch && !saveData.activeFetch.found && saveData.activeFetch.hiddenZone === zoneId) {
+    saveData.activeFetch.found = true;
+    saveGame();
+    const npcName = NPC_DISPLAY_NAME[saveData.activeFetch.npcId] || 'them';
+    msg = `Found it — ${saveData.activeFetch.itemName}! Best take it back to ${npcName}.`;
+  } else {
+    msg = ZONE_FLAVOR[zoneId] || 'Nothing much to see here.';
+  }
+  openDialogue('lookaround', 'You look around...', [msg]);
+}
+
+function hasTimeFor(hours) {
+  return saveData.hoursUsedToday + hours <= 8;
+}
+function notEnoughTimeLines(hours) {
+  const left = 8 - saveData.hoursUsedToday;
+  return [`That'll take ${hours}h and you've only got ${left}h left today, ${getPlayerName()}.`, "Better to come back and start fresh tomorrow than run yourself into the ground."];
+}
+
+function openTaskDialogue(npcId, npcName, track) {
+  // an in-progress fetch for this track takes priority over offering something new
+  if (saveData.activeFetch && saveData.activeFetch.track === track) {
+    if (saveData.activeFetch.found) { completeFetch(); return; }
+    openDialogue(npcId, npcName, [`Still no joy finding ${saveData.activeFetch.itemName}? Have a look around the ground for me.`]);
+    return;
+  }
+  const task = getTrackTask(track);
+  if (!hasTimeFor(task.hours)) {
+    openDialogue('agent', 'The Agent', notEnoughTimeLines(task.hours));
+    return;
+  }
+  openDialogue(npcId, npcName, task.lines, { taskDef: { ...task, track } });
+}
+
+function talkTo(id) {
+  if (dialogue) return;
+
+  if (id === 'manager') {
+    if (saveData.introSteps.manager) {
+      openTaskDialogue('manager', 'The Manager', 'manager');
+    } else if (!hasTimeFor(2)) {
+      openDialogue('agent', 'The Agent', notEnoughTimeLines(2));
+    } else {
+      openDialogue('manager', 'The Manager', MANAGER_LINES, {
+        taskDef: { type: 'choice', hours: 2, staminaDelta: -5, track: 'manager', relGain: 2,
+          introStep: 'manager', choices: ['Focus on the shape', 'Focus on fitness'] }
+      });
+    }
+  } else if (id === 'teammate') {
+    if (saveData.introSteps.teammate) {
+      openTaskDialogue('teammate', 'Deano', 'teammates');
+    } else if (saveData.activeFetch && saveData.activeFetch.found) {
+      completeFetch();
+    } else if (saveData.activeFetch && !saveData.activeFetch.found) {
+      openDialogue('teammate', 'Deano', ["Still no joy? Have a look around the ground for me."]);
+    } else if (!hasTimeFor(1)) {
+      openDialogue('agent', 'The Agent', notEnoughTimeLines(1));
+    } else {
+      openDialogue('teammate', 'Deano', TEAMMATE_LINES, {
+        taskDef: { type: 'acceptFetch', track: 'teammates', relGain: 2, staminaDelta: -10,
+          npcId: 'teammate', itemName: 'your lucky boot', foundLine: "Nice one, found it! Cheers pal, proper lifesaver.", introStep: 'teammate' }
+      });
+    }
+  } else if (id === 'fan') {
+    if (saveData.introSteps.fan) {
+      openTaskDialogue('fan', 'Sheila', 'fans');
+    } else if (!hasTimeFor(2)) {
+      openDialogue('agent', 'The Agent', notEnoughTimeLines(2));
+    } else {
+      openDialogue('fan', 'Sheila', FAN_LINES, {
+        taskDef: { type: 'quiz', hours: 2, staminaDelta: -8, track: 'fans', relGain: 2, introStep: 'fan',
+          question: 'Quick one — which end do the singing section sit in?',
+          options: ['North End', 'South End', 'Car Park'] }
+      });
+    }
+  } else if (id === 'kitman') {
+    if (saveData.introSteps.kitman) {
+      openDialogue('kitman', 'Baz', ["Alright. Boots are clean, kit's sorted. Off you go."]);
+    } else {
+      openDialogue('kitman', 'Baz', KITMAN_LINES, { introStepOnClose: 'kitman' });
+    }
+  }
+}
+
+function getAgentLines() {
+  const s = saveData.introSteps;
+  const name = getPlayerName();
+  if (!s.manager) {
+    return [`Alright ${name}, I'm your Agent — I handle the deals so you can focus on the football.`, "I'll always be down here in the corner if you need me, just tap AGENT any time.", "First things first: go find the Manager, he's in the office on this first screen."];
+  }
+  if (!s.teammate) {
+    return [
+      "Good stuff. Before you dash off — quick word on how your week actually works.",
+      "You've got 8 hours a day for hub stuff — chatting, tasks, resting. It all costs time, and once it's spent, it's gone till tomorrow.",
+      "Keep an eye on your Stamina too. Training and matches drain it, and some tasks do as well. Let it run too low and you risk being left out of the squad or subbed off mid-match, so rest when you need to.",
+      "Right, lecture over. Get yourself over to the Training Pitch next — right next door, same screen."
+    ];
+  }
+  if (!s.fan) return ["Nice. Head down the path at the bottom to the next part of the grounds — the Fan Zone's waiting for you there."];
+  return [
+    "That's everyone — Manager, Deano, and Sheila all met. There's a kit man knocking about too if you fancy it, no pressure.",
+    "Keep visiting them regularly though — relationships fade if you neglect them, and each one usually has a fresh task waiting when you stop by.",
+    "Your first training session will be waiting on the next drill day. I'm always just a tap away on that AGENT button if you need me."
+  ];
+}
+
+let interiorZoneId = null; // set when the player has walked into a building
+
+function introStage() {
+  const s = saveData.introSteps;
+  if (!s.manager) return 'start';
+  if (!s.teammate) return 'manager';
+  if (!s.fan) return 'teammate';
+  return 'done';
+}
+
+function renderHub() {
+  const stage = introStage();
+  if (saveData.agentLastStage !== stage && !dialogue && !interiorZoneId) {
+    saveData.agentLastStage = stage;
+    saveGame();
+    openDialogue('agent', 'The Agent', getAgentLines());
+  } else if (stage === 'done' && !saveData.agentTrainingExplained && getDayType(saveData.dayIndex) === 'training' && !dialogue && !interiorZoneId) {
+    saveData.agentTrainingExplained = true;
+    saveGame();
+    openDialogue('agent', 'The Agent', [
+      "Training day — these land on Tuesdays and Thursdays, and today's one.",
+      "Head to the Training Pitch and pick a drill. Do well and it bumps your sporting stats, but it costs stamina too, so don't just grind the same one all day.",
+      "Running low on stamina? You can Rest on a hub day to top it back up — but that costs you the time you'd otherwise spend on relationship tasks, so it's a real trade-off, not a free option.",
+      "Check My Stats and Relations from the Menu any time you want to see where you stand and decide what's actually worth doing next.",
+      "Use Skip Day (top right) to move through the week once you're done here."
+    ]);
+  } else if (stage === 'done' && saveData.agentTrainingExplained && saveData.agentDrillsExplained && !saveData.agentLeagueExplained && !dialogue && !interiorZoneId) {
+    saveData.agentLeagueExplained = true;
+    saveGame();
+    openDialogue('agent', 'The Agent', [
+      "One more thing before you crack on — your season.",
+      "Three preseason friendlies first, low stakes, just to bed things in. Then a proper 10-game league season, everyone home and away.",
+      "Check Fixtures from the Menu to see what's coming up, and League Table to see how everyone's getting on.",
+      "Finish top and you're champions, promoted with the trophy. Finish bottom once you're clear of the lowest division and you go down instead.",
+      "Right, that's everything from me for now. Good luck out there."
+    ]);
+  } else if (stage === 'done' && !saveData.agentMatchExplained && getDayType(saveData.dayIndex) === 'match' && !dialogue && !interiorZoneId) {
+    saveData.agentMatchExplained = true;
+    saveGame();
+    openDialogue('agent', 'The Agent', MATCH_TUTORIAL_LINES);
+  }
+
+  if (interiorZoneId) {
+    renderInterior(interiorZoneId);
+    if (!dialogue) renderBottomBar();
+    return;
+  }
+
+  // ---- ground: textured grass, then paths ----
+  for (let ty = 0; ty < Math.ceil(canvas.height / 32); ty++) for (let tx = 0; tx < Math.ceil(canvas.width / 32); tx++) {
+    const g = ((tx * 7 + ty * 13 + ((tx * ty) % 5)) % 2) ? ART.grassA : ART.grassB;
+    if (imgOk(g)) ctx.drawImage(g, tx * 32, ty * 32, 32, 32); else { ctx.fillStyle = '#38cbab'; ctx.fillRect(tx * 32, ty * 32, 32, 32); }
+  }
+  const BUILD_IMG = { manager: ART.office, teammate: ART.training, fan: ART.fanzone, kitman: ART.kitroom };
+  const visibleZones = ZONES.filter(z => z.area === hubArea);
+  for (const z of visibleZones) {
+    const r = zoneRect(z);
+    z._bx = r.x; z._by = r.y + 62;                       // building image top-left (160x128 art)
+    z._door = { x: r.x + 80, y: z._by + 92 };            // door sits at the bottom of the visible art
+  }
+  const pathTile = (x, y, w, h) => {
+    if (!imgOk(ART.path)) { ctx.fillStyle = '#a9a8bd'; ctx.fillRect(x, y, w, h); return; }
+    for (let yy = y; yy < y + h; yy += 32) for (let xx = x; xx < x + w; xx += 32) ctx.drawImage(ART.path, xx, yy, 32, 32);
+  };
+  for (const z of visibleZones) {
+    const d = z._door;
+    if (d.y + 2 < PATH_Y) pathTile(d.x - 16, d.y - 2, 32, PATH_Y - d.y + 2);
+  }
+  pathTile(0, PATH_Y, canvas.width, PATH_H + 8);
+  drawPathArrow(hubArea === 0);
+
+  // ---- scenery behind the buildings and characters ----
+  const decor = hubArea === 0
+    ? [['tree', 0, 395], ['tree', 312, 400], ['tree', 6, 560], ['tree', 300, 556], ['bench', 40, 440], ['bench', 270, 452], ['lamp', 122, 270], ['lamp', 206, 270]]
+    : [['tree', 4, 400], ['tree', 306, 392], ['tree', 20, 556], ['tree', 308, 560], ['bench', 36, 452], ['bench', 276, 446], ['lamp', 122, 270], ['lamp', 206, 270]];
+  for (const [k, x, y] of decor) if (imgOk(ART[k])) ctx.drawImage(ART[k], x, y);
+  for (let fx = 70; fx < 280; fx += 60) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 572);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '11px monospace';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
+  ctx.fillText(`${saveData.club}  \u2022  Week ${saveData.week}  \u2022  Season ${saveData.season}`, canvas.width / 2, 130);
+  ctx.shadowBlur = 0;
+
+  for (const z of visibleZones) {
+    const im = BUILD_IMG[z.id];
+    if (imgOk(im)) ctx.drawImage(im, z._bx, z._by);
+    else { ctx.fillStyle = z.dot; ctx.fillRect(z._bx + 40, z._by + 30, 80, 60); }
+  }
+
+  updatePlayer();
+  checkPathTransition();
+
+  // ---- characters, sorted by feet so nobody is drawn through anyone ----
+  const sprites = [];
+  for (const z of visibleZones) {
+    const nx = z._door.x, ny = z._door.y + 26;
+    const dx = player.x - nx, dy = player.y - ny;
+    let dir = 'down';
+    if (Math.hypot(dx, dy) < 110) dir = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down');
+    const name = { manager: 'manager', teammate: 'deano', fan: 'sheila', kitman: 'baz' }[z.id];
+    sprites.push({ y: ny, im: chFrame(name, dir, 0), x: nx });
+  }
+  const moving = Math.hypot(player.tx - player.x, player.ty - player.y) > 2;
+  sprites.push({ y: player.y, im: chFrame('player', player.facing, moving ? 1 + (player.animFrame % 6) : 0), x: player.x });
+  sprites.sort((a, b) => a.y - b.y);
+  for (const sp of sprites) {
+    if (sp.im) ctx.drawImage(sp.im, Math.round(sp.x - 16), Math.round(sp.y - 28));
+    else { ctx.fillStyle = '#ffe066'; ctx.fillRect(sp.x - 7, sp.y - 14, 14, 14); }
+  }
+
+  if (!dialogue) {
+    for (const z of visibleZones) {
+      const r = zoneRect(z);
+      const door = z._door || r.npc;
+      const dist = Math.hypot(player.x - door.x, player.y - door.y);
+      if (dist < 75) {
+        drawButton(door.x - 34, door.y - 54, 68, 20, 'Enter', () => { interiorZoneId = z.id; }, '#222244', 9);
+      }
+      const inZone = player.x >= r.x && player.x <= r.x + r.w && player.y >= r.y && player.y <= r.y + r.h;
+      if (inZone) {
+        drawButton(r.x + r.w / 2 - 46, r.y + r.h - 24, 92, 18, 'Look around', () => lookAround(z.id), '#1a2a1a', 8);
+      }
+    }
+    renderBottomBar();
+  }
+}
+
+// Per-room furniture dressing. Layout logic per room:
+//  - NPC sits higher up, just under the wall band
+//  - a "hero" piece (desk/sofa/cabinet) sits centered, just in front of the NPC
+//  - smaller accessories flank it
+//  - wall-mounted decor sits within the wall band but clear of the status bar/debug overlay (y 108–165)
+//  - Talk/Leave buttons sit below all of it
+const FURNITURE = {
+  manager: [
+    { sprite: loadSprite('f_desk', 'furniture-office-desk.png'), x: 130, y: 250, w: 100, h: 120 },
+    { sprite: loadSprite('f_laptop', 'furniture-office-laptop.png'), x: 165, y: 258, w: 34, h: 34 },
+    { sprite: loadSprite('f_cup', 'furniture-office-coffeecup.png'), x: 205, y: 264, w: 18, h: 18 },
+    { sprite: loadSprite('f_cooler', 'furniture-office-watercooler.png'), x: 268, y: 260, w: 34, h: 44 },
+    { sprite: loadSprite('f_bin', 'furniture-office-bin.png'), x: 60, y: 268, w: 32, h: 32 }
+  ],
+  teammate: [
+    { sprite: loadSprite('f_bag', 'furniture-training-bag.png'), x: 44, y: 245, w: 60, h: 40 },
+    { sprite: loadSprite('f_bottles', 'furniture-training-bottles.png'), x: 30, y: 300, w: 55, h: 35 },
+    { sprite: loadSprite('f_cone1', 'furniture-training-cone.png'), x: 60, y: 350, w: 40, h: 52 },
+    { sprite: loadSprite('f_dummy', 'furniture-training-dummy.png'), x: 282, y: 230, w: 36, h: 68 },
+    { sprite: loadSprite('f_stopwatch', 'furniture-training-stopwatch.png'), x: 284, y: 310, w: 38, h: 45 },
+    { sprite: loadSprite('f_cone1', 'furniture-training-cone.png'), x: 260, y: 370, w: 40, h: 52 }
+  ],
+  fan: [
+    { sprite: loadSprite('f_sofa', 'furniture-fanzone-sofa.png'), x: 145, y: 250, w: 100, h: 120 },
+    { sprite: loadSprite('f_lamp', 'furniture-fanzone-lamp.png'), x: 255, y: 260, w: 30, h: 40 },
+    { sprite: loadSprite('f_scarf', 'furniture-fanzone-scarf.png'), x: 30, y: 108, w: 36, h: 56 },
+    { sprite: loadSprite('f_bunting', 'furniture-fanzone-bunting.png'), x: 100, y: 118, w: 120, h: 45 }
+  ],
+  kitman: [
+    { sprite: loadSprite('f_cabinet', 'furniture-kitroom-cabinet.png'), x: 130, y: 250, w: 140, h: 86 },
+    { sprite: loadSprite('f_barrel', 'furniture-kitroom-barrel.png'), x: 40, y: 258, w: 44, h: 86 }
+  ]
+};
+
+function renderFurniture(zoneId) {
+  const pieces = FURNITURE[zoneId];
+  if (!pieces) return;
+  for (const p of pieces) {
+    if (p.sprite && p.sprite.complete && p.sprite.naturalWidth > 0) {
+      ctx.drawImage(p.sprite, p.x, p.y, p.w, p.h);
+    }
+  }
+}
+
+// A small, simple room: just the NPC and a couple of buttons, no walking around needed.
+const WALL_BAND_H = 170;
+// A drawn football pitch for the Training Pitch room — mown stripes, touchline,
+// halfway line and centre circle — cheaper and more on-theme than a floor tile.
+function drawPitchFloor() {
+  const stripeH = 34;
+  for (let y = 0, i = 0; y < canvas.height; y += stripeH, i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#2e7d32' : '#357a38';
+    ctx.fillRect(0, y, canvas.width, stripeH);
+  }
+  const midY = canvas.height * 0.58;
+  ctx.strokeStyle = 'rgba(255,255,255,0.85)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(10, 10, canvas.width - 20, canvas.height - 20);
+  ctx.beginPath();
+  ctx.moveTo(10, midY);
+  ctx.lineTo(canvas.width - 10, midY);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(canvas.width / 2, midY, 48, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(canvas.width / 2, midY, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function renderInterior(zoneId) {
+  const z = ZONES.find(zz => zz.id === zoneId);
+  ctx.fillStyle = '#15151c';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // generated room art (176x240) drawn at 2x, so the room and the NPC share one pixel scale
+  const room = ART['int_' + zoneId];
+  const RX = 4, RY = 88;
+  if (imgOk(room)) ctx.drawImage(room, RX, RY, 352, 480);
+  else { ctx.fillStyle = z.color; ctx.fillRect(RX, RY, 352, 480); }
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '12px monospace';
+  ctx.textAlign = 'center';
+  ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
+  ctx.fillText(z.label, canvas.width / 2, 80);
+  ctx.shadowBlur = 0;
+
+  const npcName = { manager: 'manager', teammate: 'deano', fan: 'sheila', kitman: 'baz' }[zoneId];
+  const nim = chFrame(npcName, 'down', 0);
+  if (nim) ctx.drawImage(nim, canvas.width / 2 - 32, RY + 252, 64, 64);
+
+  if (!dialogue) {
+    drawButton(canvas.width / 2 - 60, RY + 350, 120, 30, 'Talk', () => talkTo(zoneId), '#222244', 10);
+    drawButton(canvas.width / 2 - 60, RY + 390, 120, 30, 'Leave', () => { interiorZoneId = null; }, '#5c2e2e', 10);
+  }
+}
+
+// ---------- Bottom bar: Menu / Relationships / Agent — always visible in the hub ----------
+let menuOpen = false;
+
+function renderBottomBar() {
+  const y = canvas.height - 40, h = 32, gap = 6, bw = 110;
+  drawButton(8, y, bw, h, menuOpen ? 'Close' : 'Menu',
+    () => { menuOpen = !menuOpen; }, menuOpen ? '#5c2e2e' : '#3d3d5c', 10);
+  drawButton(8 + bw + gap, y, bw, h, 'Relations', () => {
+    const r = saveData.relationshipStats;
+    openDialogue('info', 'Relationships', [`Teammates: ${r.teammates}   Manager: ${r.manager}   Fans: ${r.fans}`]);
+  }, '#3d3d5c', 10);
+  drawButton(8 + (bw + gap) * 2, y, bw, h, 'AGENT',
+    () => openDialogue('agent', 'The Agent', getAgentLines()), '#553388', 10);
+
+  if (menuOpen) renderMenuPanel();
+}
+
+function renderMenuPanel() {
+  const dayType = getDayType(saveData.dayIndex);
+  const items = [
+    { label: 'Go to Training', color: dayType === 'training' ? '#3a7d3a' : '#3d3d5c',
+      onClick: () => {
+        menuOpen = false;
+        if (dayType !== 'training') {
+          openDialogue('agent', 'The Agent', ["Training only happens on Tuesdays and Thursdays — not today.", "Use Skip Day to move through the week until you reach one."]);
+        } else {
+          goToScene('TRAINING');
+        }
+      } },
+    { label: 'Go to Match', color: dayType === 'match' ? '#7d3a3a' : '#3d3d5c',
+      onClick: () => {
+        menuOpen = false;
+        if (dayType !== 'match') {
+          openDialogue('agent', 'The Agent', ["Matches only happen on Saturdays — not today.", "Use Skip Day to move through the week until you reach one."]);
+        } else {
+          goToScene('MATCH');
+        }
+      } }
+  ];
+  if (dayType === 'hub' && saveData.hoursUsedToday < 8) {
+    items.push({ label: 'Rest', color: '#2e3d5c', onClick: () => {
+      openDialogue('rest', 'Take a breather', ['How long do you want to rest?'], {
+        taskDef: { type: 'restChoice', options: [
+          { label: 'Short Rest (2h, +15 stam)', hours: 2, staminaDelta: 15 },
+          { label: 'Medium Rest (4h, +40 stam)', hours: 4, staminaDelta: 40 },
+          { label: 'Long Rest (8h, +85 stam)', hours: 8, staminaDelta: 85 }
+        ] }
+      });
+      menuOpen = false;
+    } });
+  }
+  items.push({ label: 'My Stats', color: '#3d3d5c', onClick: () => { goToScene('STATS'); menuOpen = false; } });
+  items.push({ label: 'Career Stats', color: '#3d3d5c', onClick: () => { goToScene('CAREER'); menuOpen = false; } });
+  items.push({ label: 'League Table', color: '#3d3d5c', onClick: () => { goToScene('LEAGUE'); menuOpen = false; } });
+  // room for future settings-style entries here too (sound toggle, quit, etc.)
+
+  const panelW = 170, itemH = 32, gap = 6;
+  const panelH = items.length * (itemH + gap) + gap;
+  const panelX = 8;
+  const panelY = canvas.height - 40 - panelH - 8;
+
+  ctx.fillStyle = 'rgba(10,10,20,0.92)';
+  ctx.fillRect(panelX, panelY, panelW, panelH);
+  ctx.strokeStyle = '#8888aa';
+  ctx.strokeRect(panelX, panelY, panelW, panelH);
+
+  items.forEach((it, i) => {
+    drawButton(panelX + gap, panelY + gap + i * (itemH + gap), panelW - gap * 2, itemH, it.label, it.onClick, it.color, 10);
+  });
+}
+
+function wrapAndDraw(text, x, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  let line = '', yy = y;
+  for (const w of words) {
+    const test = line + w + ' ';
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, x, yy);
+      line = w + ' ';
+      yy += lineHeight;
+    } else {
+      line = test;
+    }
+  }
+  ctx.fillText(line, x, yy);
+  return yy;
+}
+
+const TRACK_LABEL = { manager: 'Manager', teammates: 'Teammates', fans: 'Fans' };
+
+function renderTaskOffer(bx, by, bw, bh, contentTop) {
+  const t = dialogue.taskDef;
+  ctx.fillStyle = '#cde';
+  ctx.font = '9px monospace';
+  ctx.textAlign = 'left';
+  const optW = bw - 30;
+  const trackLabel = TRACK_LABEL[t.track] || 'Relationship';
+
+  if (t.type === 'choice') {
+    wrapAndDraw(`Time: ${t.hours}h  •  ${trackLabel} +${t.relGain}  •  Stamina ${t.staminaDelta}`, bx + 10, contentTop, optW, 11);
+    drawButton(bx + 15, contentTop + 18, optW, 28, t.choices[0], resolveTask, '#2e3d5c', 9);
+    drawButton(bx + 15, contentTop + 50, optW, 28, t.choices[1], resolveTask, '#2e3d5c', 9);
+  } else if (t.type === 'acceptFetch') {
+    wrapAndDraw(`On return: ${trackLabel} +${t.relGain}  •  Stamina ${t.staminaDelta}  •  1h per search`, bx + 10, contentTop, optW, 11);
+    drawButton(bx + 15, contentTop + 22, optW, 28, "I'll have a look", () => {
+      startFetchQuest(t);
+      closeDialogue();
+    }, '#2e3d5c', 10);
+  } else if (t.type === 'quiz') {
+    wrapAndDraw(t.question, bx + 10, contentTop, optW, 11);
+    ctx.fillText(`Time: ${t.hours}h  •  ${trackLabel} +${t.relGain}  •  Stamina ${t.staminaDelta}`, bx + 10, contentTop + 32);
+    t.options.forEach((opt, i) => {
+      drawButton(bx + 15, contentTop + 52 + i * 30, optW, 26, opt, resolveTask, '#2e3d5c', 9);
+    });
+  } else if (t.type === 'restChoice') {
+    const available = Math.max(0, 8 - saveData.hoursUsedToday);
+    t.options.forEach((opt, i) => {
+      const actualHours = Math.min(opt.hours, available);
+      const actualStamina = Math.round(opt.staminaDelta * (actualHours / opt.hours));
+      const label = actualHours < opt.hours
+        ? `${opt.label.split(' (')[0]} (only ${actualHours}h left, +${actualStamina} stam)`
+        : opt.label;
+      drawButton(bx + 15, contentTop + i * 32, optW, 28, label, () => {
+        advanceTime(actualHours);
+        saveData.stamina = Math.min(100, saveData.stamina + actualStamina);
+        saveGame();
+        closeDialogue();
+      }, '#2e3d5c', 9);
+    });
+  }
+
+  if (t.type !== 'restChoice') {
+    drawButton(bx + bw - 90, by + bh - 34, 80, 26, 'Not now', closeDialogue, '#5c2e2e', 9);
+  } else {
+    drawButton(bx + bw - 90, by + bh - 28, 80, 22, 'Cancel', closeDialogue, '#5c2e2e', 9);
+  }
+}
+
+function renderDialogueBox() {
+  ctx.fillStyle = 'rgba(0,0,0,0.55)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const bx = 15, by = 190, bw = 330, bh = 280;
+  ctx.fillStyle = '#20202f';
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = '#8888aa';
+  ctx.strokeRect(bx, by, bw, bh);
+
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#ffd766';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText(dialogue.name, bx + 10, by + 18);
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '10px monospace';
+  const textEndY = wrapAndDraw(dialogue.lines[dialogue.lineIndex] || '', bx + 10, by + 36, bw - 20, 13);
+  const contentTop = textEndY + 24;
+
+  if (!dialogue.showTask) {
+    const label = dialogue.lineIndex < dialogue.lines.length - 1 ? 'Next' : (dialogue.taskDef ? 'Continue' : 'Close');
+    drawButton(bx + bw - 90, by + bh - 34, 80, 26, label, advanceDialogue, '#3d3d5c', 10);
+  } else {
+    renderTaskOffer(bx, by, bw, bh, contentTop);
+  }
+}
+
+// ---------- Platformer (Step 3) ----------
+const PF_TILE = 36; // display size (source tiles are 18px, upscaled 2x)
+const PF_DRAW_W = 84, PF_DRAW_H = 104; // player's visual sprite size (bigger than the hitbox)
+const PF_GRAVITY = 1400;
+const PF_JUMP_V = -680;
+const PF_MOVE_SPEED = 180;
+const PF_PLAYER_W = 22, PF_PLAYER_H = 32;
+const PF_VIEW_TOP = 108, PF_VIEW_H = 432; // sits below the global status bar/debug row; matches level height (12 * 36) exactly
+const PF_BALL_SPEED = 560;
+const PF_PASS_BALL_SPEED = 460;
+const PF_PASS_TOLERANCE = 22;  // vertical alignment window (px), checked when the ball arrives at the target
+// Sprint Drill grading thresholds (seconds) — measured against effective time,
+// which includes a 2s penalty per coin missed (see updateSprintDrill)
+const PF_GOLD_TIME = 9, PF_SILVER_TIME = 14;
+const PF_COIN_MISS_PENALTY = 2;
+
+const pfTiles = {
+  groundA: loadSprite('pf_ground_a', 'platformer-tile-ground-a.png'),
+  groundB: loadSprite('pf_ground_b', 'platformer-tile-ground-b.png')
+};
+// Uses the actual player sprite (same one from the hub) rather than a different
+// character — LPC's left/right walk rows are drawn in side profile, which is
+// exactly what a side-scrolling platformer needs, so no separate art required.
+
+function buildLevel1() {
+  const solid = new Set();
+  const groundSegments = [[0, 9], [12, 19], [22, 29]]; // gaps at 10-11 and 20-21
+  for (const [a, b] of groundSegments) {
+    for (let x = a; x <= b; x++) { solid.add(`${x},10`); solid.add(`${x},11`); }
+  }
+  const platforms = [{ x: 14, y: 7, w: 3 }];
+  for (const p of platforms) for (let i = 0; i < p.w; i++) solid.add(`${p.x + i},${p.y}`);
+  const coins = [{ x: 8, y: 9 }, { x: 14, y: 6 }, { x: 15, y: 6 }, { x: 16, y: 6 }, { x: 23, y: 8 }, { x: 27, y: 9 }]
+    .map(c => ({ ...c, taken: false }));
+  return {
+    widthTiles: 30, heightTiles: 12, solid, groundSegments, platforms, coins,
+    flag: { x: 29, y: 9 },
+    playerStart: { x: 1 * PF_TILE, y: 9 * PF_TILE }
+  };
+}
+
+// Every drill feeds a main + secondary sporting stat on completion, scaled by
+// how well you did (0-1 performance ratio). Main stat gains more than secondary.
+const DRILL_STAT_MAP = {
+  sprint: { main: 'pace', secondary: 'stamina' },
+  shoot: { main: 'shooting', secondary: 'vision' },
+  pass: { main: 'passing', secondary: 'vision' },
+  heading: { main: 'heading', secondary: 'strength' },
+  fitness: { main: 'stamina', secondary: 'pace' },
+  freekick: { main: 'setPieces', secondary: 'shooting' }
+};
+function applyDrillStatGain(drillType, performanceRatio) {
+  const map = DRILL_STAT_MAP[drillType];
+  const ratio = Math.max(0, Math.min(1, performanceRatio));
+  const mainGain = Math.max(1, Math.round(1 + ratio * 4));   // 1-5
+  const secondaryGain = Math.max(1, Math.round(mainGain / 2)); // roughly half
+  saveData.sportingStats[map.main] = Math.min(100, saveData.sportingStats[map.main] + mainGain);
+  saveData.sportingStats[map.secondary] = Math.min(100, saveData.sportingStats[map.secondary] + secondaryGain);
+  const staminaCost = 35;
+  saveData.stamina = Math.max(0, saveData.stamina - staminaCost);
+  saveGame();
+  return { mainLabel: SPORTING_STAT_LABELS[map.main], mainGain, secondaryLabel: SPORTING_STAT_LABELS[map.secondary], secondaryGain, staminaCost };
+}
+
+function pfGradeFor(seconds) {
+  if (seconds <= PF_GOLD_TIME) return { grade: 'GOLD', reward: 'Full reward', color: '#ffd23f' };
+  if (seconds <= PF_SILVER_TIME) return { grade: 'SILVER', reward: 'Most of the reward', color: '#cfd8dc' };
+  return { grade: 'BRONZE', reward: 'Half the reward', color: '#c98a4b' };
+}
+
+function newPlatformerRun() {
+  const level = buildLevel1();
+  return {
+    drillType: 'sprint',
+    level,
+    player: { x: level.playerStart.x, y: level.playerStart.y, vx: 0, vy: 0, onGround: false, facing: 'right', animTimer: 0, animFrame: 0 },
+    cameraX: 0,
+    coinsCollected: 0,
+    complete: false,
+    fell: 0,
+    startTime: performance.now(),
+    finishSeconds: null,
+    lastTick: performance.now()
+  };
+}
+
+// Ground plus optional floating platforms — used by the shoot/pass drills so
+// targets can sit at different heights and actually require some platforming.
+function buildFlatLevel(widthTiles, platforms = []) {
+  const solid = new Set();
+  for (let x = 0; x < widthTiles; x++) { solid.add(`${x},10`); solid.add(`${x},11`); }
+  for (const p of platforms) for (let i = 0; i < p.w; i++) solid.add(`${p.x + i},${p.y}`);
+  return { widthTiles, heightTiles: 12, solid, groundSegments: [[0, widthTiles - 1]], platforms, coins: [] };
+}
+
+function buildShootLevel() {
+  const platforms = [{ x: 14, y: 7, w: 3 }, { x: 22, y: 5, w: 3 }];
+  const level = buildFlatLevel(34, platforms);
+  // target.y is the surface (ground or platform) it's standing on — matches how
+  // solid tiles are anchored, so ball-height and target-height line up naturally
+  level.targets = [
+    { x: 6 * PF_TILE, y: 10 * PF_TILE, hit: false },
+    { x: 11 * PF_TILE, y: 10 * PF_TILE, hit: false },
+    { x: 15 * PF_TILE, y: 7 * PF_TILE, hit: false },  // on the first platform
+    { x: 23 * PF_TILE, y: 5 * PF_TILE, hit: false },  // on the second, higher platform
+    { x: 30 * PF_TILE, y: 10 * PF_TILE, hit: false }
+  ];
+  level.playerStart = { x: 1 * PF_TILE, y: 9 * PF_TILE };
+  return level;
+}
+
+function newShootRun() {
+  const level = buildShootLevel();
+  return {
+    drillType: 'shoot',
+    level,
+    player: { x: level.playerStart.x, y: level.playerStart.y, vx: 0, vy: 0, onGround: false, facing: 'right', animTimer: 0, animFrame: 0 },
+    ball: { attached: true, x: 0, y: 0, vx: 0 },
+    cameraX: 0,
+    hits: 0,
+    misses: 0,
+    feedback: null,
+    complete: false,
+    lastTick: performance.now()
+  };
+}
+
+function buildPassLevel() {
+  const platforms = [{ x: 12, y: 7, w: 3 }, { x: 22, y: 6, w: 3 }];
+  const level = buildFlatLevel(34, platforms);
+  // each station's oscillation is centred on roughly head-height for wherever
+  // the player will be standing to attempt it (ground vs a specific platform)
+  level.targets = [
+    { x: 8 * PF_TILE, baseY: 9 * PF_TILE, range: 2.3 * PF_TILE, speed: 1.7, phase: 0.4, resolved: false, success: false },
+    { x: 13 * PF_TILE, baseY: 6 * PF_TILE, range: 1.8 * PF_TILE, speed: 2.0, phase: 2.1, resolved: false, success: false }, // near platform 1
+    { x: 18 * PF_TILE, baseY: 9 * PF_TILE, range: 2.3 * PF_TILE, speed: 1.5, phase: 1.0, resolved: false, success: false },
+    { x: 23 * PF_TILE, baseY: 5 * PF_TILE, range: 1.8 * PF_TILE, speed: 1.9, phase: 3.4, resolved: false, success: false }  // near platform 2
+  ];
+  level.playerStart = { x: 1 * PF_TILE, y: 9 * PF_TILE };
+  return level;
+}
+
+function newPassRun() {
+  const level = buildPassLevel();
+  return {
+    drillType: 'pass',
+    level,
+    player: { x: level.playerStart.x, y: level.playerStart.y, vx: 0, vy: 0, onGround: false, facing: 'right', animTimer: 0, animFrame: 0 },
+    ball: { attached: true, x: 0, y: 0, vx: 0, targetRef: null },
+    cameraX: 0,
+    successes: 0,
+    feedback: null, // { text, timer, color }
+    complete: false,
+    elapsed: 0,
+    lastTick: performance.now()
+  };
+}
+
+// Balls drop from the sky as you approach each station — jump to meet one at
+// the right height and it counts as a header; let it reach the ground and it's a miss.
+const PF_HEAD_TRIGGER_RANGE = 75;
+const PF_HEAD_START_Y = 2 * PF_TILE;
+const PF_HEAD_FALL_SPEED = 165;
+const PF_HEAD_TOLERANCE = 26;
+const PF_HEAD_BOUNCE_V = -620, PF_HEAD_BOUNCE_GRAVITY = 900, PF_HEAD_BOUNCE_TIME = 0.7;
+
+// Fitness drill — auto-scrolling reaction test. No left/right: the level
+// scrolls under you at an increasing pace and you just jump/duck in time.
+const PF_FIT_PLAYER_SCREEN_X = 70;
+const PF_FIT_START_SPEED = 150, PF_FIT_MAX_SPEED = 210, PF_FIT_ACCEL = 3;
+const PF_FIT_JUMP_OBSTACLE_H = 46, PF_FIT_JUMP_OBSTACLE_W = 28;
+const PF_FIT_DUCK_OBSTACLE_W = 40, PF_FIT_DUCK_BAR_Y = 282, PF_FIT_DUCK_HEAD_OFFSET = 44;
+
+function buildHeadingLevel() {
+  const level = buildFlatLevel(34);
+  level.stations = [8, 14, 20, 26, 31].map(x => ({
+    x: x * PF_TILE, triggered: false, ballY: null, resolved: false, success: false
+  }));
+  level.playerStart = { x: 1 * PF_TILE, y: 9 * PF_TILE };
+  return level;
+}
+
+function newHeadingRun() {
+  const level = buildHeadingLevel();
+  return {
+    drillType: 'heading',
+    level,
+    player: { x: level.playerStart.x, y: level.playerStart.y, vx: 0, vy: 0, onGround: false, facing: 'right', animTimer: 0, animFrame: 0 },
+    cameraX: 0,
+    headers: 0,
+    misses: 0,
+    feedback: null,
+    complete: false,
+    lastTick: performance.now()
+  };
+}
+
+function buildFitnessLevel() {
+  const n = 40;
+  let x = 500;
+  const obstacles = [];
+  for (let i = 0; i < n; i++) {
+    const type = Math.random() < 0.5 ? 'jump' : 'duck';
+    obstacles.push({ x, type, passed: false });
+    const gap = Math.max(170, 380 - i * 6); // gaps shrink as the run goes on
+    x += gap;
+  }
+  const widthTiles = Math.ceil((x + 400) / PF_TILE);
+  const level = buildFlatLevel(widthTiles);
+  level.obstacles = obstacles;
+  level.playerStart = { x: 1 * PF_TILE, y: 9 * PF_TILE };
+  return level;
+}
+
+function newFitnessRun() {
+  const level = buildFitnessLevel();
+  return {
+    drillType: 'fitness',
+    level,
+    player: { x: level.playerStart.x, y: level.playerStart.y, vx: 0, vy: 0, onGround: false, facing: 'right', animTimer: 0, animFrame: 0 },
+    cameraX: 0,
+    scrollSpeed: PF_FIT_START_SPEED,
+    elapsed: 0,
+    cleared: 0,
+    failed: false,
+    complete: false,
+    lastTick: performance.now()
+  };
+}
+
+let trainingState = null;
+
+// touch/hold state for the left/right run buttons. JUMP also gets handled directly
+// here now — the standard click-based button waits for touchEND (finger lift),
+// which made jumping feel laggy and prone to getting swallowed. Handling it on
+// the initial press instead makes it fire the instant you tap.
+let pfHeld = { left: false, right: false, duck: false };
+function pfZoneAt(x, y) {
+  if (y < PF_VIEW_TOP + PF_VIEW_H + 10) return null;
+  if (x >= 8 && x <= 78) return 'left';
+  if (x >= 84 && x <= 154) return 'right';
+  return null;
+}
+// jump is always available now (shoot/pass drills have platforms too), the
+// drill-specific action (SHOOT/PASS) sits in its own slot further right
+function pfInJumpZone(x, y) {
+  return y >= PF_VIEW_TOP + PF_VIEW_H + 14 && x >= 180 && x <= 250;
+}
+function pfInSecondActionZone(x, y) {
+  return y >= PF_VIEW_TOP + PF_VIEW_H + 14 && x >= 256 && x <= 352;
+}
+// duck is a hold, like left/right — fitness drill only, occupies the same
+// row where left/right normally sit since that drill doesn't use them
+function pfInDuckZone(x, y) {
+  return y >= PF_VIEW_TOP + PF_VIEW_H + 14 && x >= 8 && x <= 170;
+}
+function pfUpdateHeldFromPoints(points, rect, scaleX, scaleY) {
+  pfHeld.left = false; pfHeld.right = false; pfHeld.duck = false;
+  const isFitness = trainingState && trainingState.drillType === 'fitness';
+  for (const p of points) {
+    const x = (p.clientX - rect.left) * scaleX;
+    const y = (p.clientY - rect.top) * scaleY;
+    if (isFitness) {
+      if (pfInDuckZone(x, y)) pfHeld.duck = true;
+    } else {
+      const zone = pfZoneAt(x, y);
+      if (zone) pfHeld[zone] = true;
+    }
+  }
+}
+function pfHandlePressStart(points, rect, scaleX, scaleY) {
+  for (const p of points) {
+    const x = (p.clientX - rect.left) * scaleX, y = (p.clientY - rect.top) * scaleY;
+    if (pfInJumpZone(x, y)) pfJump(); // fires immediately on press, not on release
+    if (pfInSecondActionZone(x, y) && trainingState && trainingState.drillType !== 'sprint') pfDoAction();
+  }
+}
+function pfPointerHandler(e, isStart) {
+  if (currentScene !== 'TRAINING') return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
+  const points = e.touches ? Array.from(e.touches) : (e.buttons ? [e] : []);
+  // only swallow the touch if it's on a control zone we handle ourselves —
+  // anything else (like the Leave button) still needs its native click to fire
+  let onOurControls = false;
+  for (const p of points) {
+    const x = (p.clientX - rect.left) * scaleX, y = (p.clientY - rect.top) * scaleY;
+    if (pfZoneAt(x, y) || pfInJumpZone(x, y) || pfInSecondActionZone(x, y) || pfInDuckZone(x, y)) onOurControls = true;
+  }
+  if (onOurControls) e.preventDefault();
+  if (isStart) pfHandlePressStart(points, rect, scaleX, scaleY);
+  pfUpdateHeldFromPoints(points, rect, scaleX, scaleY);
+}
+canvas.addEventListener('touchstart', (e) => pfPointerHandler(e, true), { passive: false });
+canvas.addEventListener('touchmove', (e) => pfPointerHandler(e, false), { passive: false });
+canvas.addEventListener('touchend', (e) => pfPointerHandler(e, false), { passive: false });
+canvas.addEventListener('touchcancel', () => { pfHeld.left = false; pfHeld.right = false; pfHeld.duck = false; });
+canvas.addEventListener('mousedown', (e) => pfPointerHandler(e, true));
+canvas.addEventListener('mousemove', (e) => pfPointerHandler(e, false));
+canvas.addEventListener('mouseup', () => { if (currentScene === 'TRAINING') { pfHeld.left = false; pfHeld.right = false; pfHeld.duck = false; } });
+
+// Free Kick's TAKE button is just as timing-critical as JUMP was — same fix,
+// respond on press rather than waiting for the deferred click-on-release.
+function fkInTakeZone(x, y) {
+  return x >= canvas.width / 2 - 80 && x <= canvas.width / 2 + 80 && y >= 514 && y <= 560;
+}
+function fkPointerHandler(e) {
+  if (currentScene !== 'FREEKICK') return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
+  const points = e.touches ? Array.from(e.touches) : [e];
+  for (const p of points) {
+    const x = (p.clientX - rect.left) * scaleX, y = (p.clientY - rect.top) * scaleY;
+    if (fkInTakeZone(x, y)) { e.preventDefault(); fkTap(); break; }
+  }
+}
+canvas.addEventListener('touchstart', fkPointerHandler, { passive: false });
+canvas.addEventListener('mousedown', fkPointerHandler);
+
+// Match's inline events (header/finish/pass) are just as timing-critical —
+// same instant-press fix, same reason: waiting for the deferred click event
+// meant the meter kept moving between what you saw and what actually got scored.
+function matchInActionZone(x, y) {
+  if (!matchState) return null;
+  const beat = matchCurrentBeat();
+  if (!beat || beat.kind !== 'event') return null;
+  const cx = canvas.width / 2;
+  if (beat.type === 'header' && x >= cx - 100 && x <= cx + 100 && y >= 414 && y <= 464) return 'header';
+  if (beat.type === 'finish' && x >= cx - 100 && x <= cx + 100 && y >= 360 && y <= 410) return 'finish';
+  if (beat.type === 'pass' && x >= cx - 100 && x <= cx + 100 && y >= 334 && y <= 384) return 'pass';
+  return null;
+}
+function matchPointerHandler(e) {
+  if (currentScene !== 'MATCH') return;
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
+  const points = e.touches ? Array.from(e.touches) : [e];
+  for (const p of points) {
+    const x = (p.clientX - rect.left) * scaleX, y = (p.clientY - rect.top) * scaleY;
+    const zone = matchInActionZone(x, y);
+    if (zone) {
+      e.preventDefault();
+      if (zone === 'header') matchHeadTap();
+      else if (zone === 'finish') matchFinishTap();
+      else if (zone === 'pass') matchPickTeammate();
+      break;
+    }
+  }
+}
+canvas.addEventListener('touchstart', matchPointerHandler, { passive: false });
+canvas.addEventListener('mousedown', matchPointerHandler);
+
+// dispatches the drill-specific action button (SHOOT/PASS) — jump is now always separate
+function pfDoAction() {
+  if (!trainingState || trainingState.complete) return;
+  if (trainingState.drillType === 'shoot') pfShoot();
+  else if (trainingState.drillType === 'pass') pfAttemptPass();
+}
+
+function pfJump() {
+  if (!trainingState || trainingState.complete) return;
+  if (trainingState.player.onGround) {
+    trainingState.player.vy = PF_JUMP_V;
+    trainingState.player.onGround = false;
+  }
+}
+
+function pfShoot() {
+  const t = trainingState;
+  if (!t.ball.attached) return; // one ball in flight at a time
+  t.ball.attached = false;
+  t.ball.x = t.player.facing === 'right' ? t.player.x + PF_PLAYER_W + 4 : t.player.x - 4;
+  t.ball.y = t.player.y + PF_PLAYER_H - 14;
+  t.ball.vx = t.player.facing === 'right' ? PF_BALL_SPEED : -PF_BALL_SPEED;
+}
+
+function pfAttemptPass() {
+  const t = trainingState;
+  if (!t.ball.attached) return; // one pass in flight at a time
+  const target = t.level.targets.find(tg => !tg.resolved);
+  if (!target) return; // nothing left to pass to
+  t.ball.attached = false;
+  t.ball.x = t.player.facing === 'right' ? t.player.x + PF_PLAYER_W + 4 : t.player.x - 4;
+  t.ball.y = t.player.y + PF_PLAYER_H - 10;
+  t.ball.vx = target.x >= t.ball.x ? PF_PASS_BALL_SPEED : -PF_PASS_BALL_SPEED;
+  t.ball.targetRef = target;
+}
+
+function pfSolidAt(level, col, row) { return level.solid.has(`${col},${row}`); }
+
+function pfRectHitsSolid(level, x, y, w, h) {
+  const c0 = Math.floor(x / PF_TILE), c1 = Math.floor((x + w - 1) / PF_TILE);
+  const r0 = Math.floor(y / PF_TILE), r1 = Math.floor((y + h - 1) / PF_TILE);
+  for (let c = c0; c <= c1; c++) for (let r = r0; r <= r1; r++) if (pfSolidAt(level, c, r)) return true;
+  return false;
+}
+
+function updateTraining(dt) {
+  const t = trainingState;
+  const p = t.player;
+  const level = t.level;
+  if (t.complete) return;
+
+  if (pfHeld.left) { p.vx = -PF_MOVE_SPEED; p.facing = 'left'; }
+  else if (pfHeld.right) { p.vx = PF_MOVE_SPEED; p.facing = 'right'; }
+  else if (t.drillType === 'fitness') { p.vx = PF_MOVE_SPEED; } // world scrolls, not the player — but still needs to animate as if running
+  else p.vx = 0;
+
+  p.vy += PF_GRAVITY * dt;
+  if (p.vy > 900) p.vy = 900;
+
+  // horizontal
+  const newX = p.x + p.vx * dt;
+  if (!pfRectHitsSolid(level, newX, p.y, PF_PLAYER_W, PF_PLAYER_H)) p.x = newX;
+  p.x = Math.max(0, Math.min(p.x, level.widthTiles * PF_TILE - PF_PLAYER_W));
+
+  // vertical
+  const newY = p.y + p.vy * dt;
+  if (!pfRectHitsSolid(level, p.x, newY, PF_PLAYER_W, PF_PLAYER_H)) {
+    p.y = newY;
+    p.onGround = false;
+  } else {
+    if (p.vy > 0) p.onGround = true; // landed
+    p.vy = 0;
+  }
+
+  // animation
+  if (p.vx !== 0 && p.onGround) {
+    p.animTimer += dt;
+    if (p.animTimer > 0.08) { p.animTimer = 0; p.animFrame = (p.animFrame + 1) % PLAYER_WALK_FRAMES; }
+  } else {
+    p.animFrame = 0;
+  }
+
+  // camera follows player, clamped to level bounds — fitness manages its own
+  // auto-scrolling camera instead, so it's skipped here entirely
+  if (t.drillType !== 'fitness') {
+    const levelPxW = level.widthTiles * PF_TILE;
+    t.cameraX = Math.max(0, Math.min(p.x - canvas.width / 2, levelPxW - canvas.width));
+  }
+
+  if (t.drillType === 'sprint') updateSprintDrill(dt);
+  else if (t.drillType === 'shoot') updateShootDrill(dt);
+  else if (t.drillType === 'pass') updatePassDrill(dt);
+  else if (t.drillType === 'heading') updateHeadingDrill(dt);
+  else if (t.drillType === 'fitness') updateFitnessDrill(dt);
+}
+
+function updateSprintDrill() {
+  const t = trainingState, p = t.player, level = t.level;
+
+  // fell into a gap
+  if (p.y > level.heightTiles * PF_TILE + 100) {
+    p.x = level.playerStart.x; p.y = level.playerStart.y; p.vx = 0; p.vy = 0;
+    t.fell = (t.fell || 0) + 1;
+  }
+
+  for (const c of level.coins) {
+    if (c.taken) continue;
+    const cx = c.x * PF_TILE, cy = c.y * PF_TILE;
+    if (p.x < cx + PF_TILE && p.x + PF_PLAYER_W > cx && p.y < cy + PF_TILE && p.y + PF_PLAYER_H > cy) {
+      c.taken = true; t.coinsCollected++;
+    }
+  }
+
+  const fx = level.flag.x * PF_TILE, fy = level.flag.y * PF_TILE;
+  if (p.x + PF_PLAYER_W > fx && p.x < fx + PF_TILE && p.y + PF_PLAYER_H > fy - PF_TILE && p.y < fy + PF_TILE) {
+    if (!t.complete) {
+      const rawSeconds = (performance.now() - t.startTime) / 1000;
+      const missedCoins = level.coins.length - t.coinsCollected;
+      t.rawSeconds = rawSeconds;
+      t.finishSeconds = rawSeconds + missedCoins * PF_COIN_MISS_PENALTY;
+    }
+    t.complete = true;
+  }
+}
+
+function updateShootDrill(dt) {
+  const t = trainingState, p = t.player, level = t.level, ball = t.ball;
+  if (ball.attached) {
+    ball.x = p.facing === 'right' ? p.x + PF_PLAYER_W + 4 : p.x - 4;
+    ball.y = p.y + PF_PLAYER_H - 14;
+  } else {
+    const prevX = ball.x;
+    ball.x += ball.vx * dt;
+    // check the whole path the ball covered this frame, not just its instantaneous
+    // position — at 560px/s a single slow frame can otherwise skip clean over a target
+    const lo = Math.min(prevX, ball.x), hi = Math.max(prevX, ball.x);
+    for (const target of level.targets) {
+      if (target.hit) continue;
+      if (target.x >= lo - PF_TILE * 0.3 && target.x <= hi + PF_TILE * 0.3 && Math.abs(ball.y - target.y) < PF_TILE) {
+        target.hit = true;
+        t.hits++;
+        ball.attached = true;
+        break;
+      }
+    }
+    // missed everything — ball runs off the level, comes back to the boot
+    if (!ball.attached && (ball.x < -PF_TILE || ball.x > level.widthTiles * PF_TILE + PF_TILE)) {
+      ball.attached = true;
+      t.misses = (t.misses || 0) + 1;
+      t.feedback = { text: 'MISS', timer: 0.7, color: '#e08a8a' };
+    }
+  }
+  if (t.feedback) {
+    t.feedback.timer -= dt;
+    if (t.feedback.timer <= 0) t.feedback = null;
+  }
+  if (level.targets.every(tg => tg.hit)) t.complete = true;
+}
+
+function updatePassDrill(dt) {
+  const t = trainingState, level = t.level, ball = t.ball;
+  t.elapsed += dt;
+  for (const target of level.targets) {
+    target.currentY = target.baseY + Math.sin(t.elapsed * target.speed + target.phase) * target.range;
+  }
+
+  if (ball.attached) {
+    ball.x = t.player.facing === 'right' ? t.player.x + PF_PLAYER_W + 6 : t.player.x - 6;
+    ball.y = t.player.y + PF_PLAYER_H - 10;
+  } else {
+    const target = ball.targetRef;
+    const prevX = ball.x;
+    ball.x += ball.vx * dt;
+    const reachedTarget = ball.vx > 0 ? ball.x >= target.x : ball.x <= target.x;
+    if (reachedTarget && !target.resolved) {
+      const success = Math.abs(ball.y - target.currentY) < PF_PASS_TOLERANCE;
+      target.resolved = true;
+      target.success = success;
+      if (success) t.successes++;
+      t.feedback = { text: success ? 'NICE PASS!' : 'MISSED', timer: 0.8, color: success ? '#8ae08a' : '#e08a8a' };
+      ball.attached = true;
+    } else if (ball.x < -PF_TILE || ball.x > level.widthTiles * PF_TILE + PF_TILE) {
+      // safety net, shouldn't normally happen since the ball is aimed straight at the target
+      ball.attached = true;
+    }
+  }
+
+  if (t.feedback) {
+    t.feedback.timer -= dt;
+    if (t.feedback.timer <= 0) t.feedback = null;
+  }
+  if (level.targets.every(tg => tg.resolved)) t.complete = true;
+}
+
+function updateHeadingDrill(dt) {
+  const t = trainingState, p = t.player, level = t.level;
+  const headX = p.x + PF_PLAYER_W / 2;
+
+  for (const s of level.stations) {
+    // bounce animation runs on independently of resolution, so the ball keeps
+    // visibly popping up off the header for a moment instead of just vanishing
+    if (s.bouncing) {
+      s.bounceVy += PF_HEAD_BOUNCE_GRAVITY * dt;
+      s.bounceY += s.bounceVy * dt;
+      s.bounceTimer -= dt;
+      if (s.bounceTimer <= 0) s.bouncing = false;
+    }
+
+    if (s.resolved) continue;
+
+    if (!s.triggered && Math.abs(headX - s.x) < PF_HEAD_TRIGGER_RANGE) {
+      s.triggered = true;
+      s.ballY = PF_HEAD_START_Y;
+    }
+
+    if (s.triggered) {
+      s.ballY += PF_HEAD_FALL_SPEED * dt;
+
+      // header contact: must be airborne, roughly under the ball, and close enough vertically
+      // headY approximates where the head actually is on the much-bigger visual
+      // sprite, not the small collision hitbox — that mismatch was why the ball
+      // only registered a hit well after visually passing the head
+      const headY = p.y + PF_PLAYER_H - PF_DRAW_H + 18;
+      if (!p.onGround && Math.abs(headX - s.x) < PF_HEAD_TOLERANCE && Math.abs(headY - s.ballY) < PF_HEAD_TOLERANCE) {
+        s.resolved = true;
+        s.success = true;
+        t.headers++;
+        t.feedback = { text: 'HEADER!', timer: 0.8, color: '#8ae08a' };
+        // ball visibly bounces up off the header rather than just disappearing
+        s.bouncing = true;
+        s.bounceY = s.ballY;
+        s.bounceVy = PF_HEAD_BOUNCE_V;
+        s.bounceTimer = PF_HEAD_BOUNCE_TIME;
+      } else if (s.ballY >= 10 * PF_TILE) {
+        // hit the ground unheaded
+        s.resolved = true;
+        s.success = false;
+        t.misses++;
+        t.feedback = { text: 'MISS', timer: 0.7, color: '#e08a8a' };
+      }
+    }
+  }
+
+  if (t.feedback) {
+    t.feedback.timer -= dt;
+    if (t.feedback.timer <= 0) t.feedback = null;
+  }
+  if (level.stations.every(s => s.resolved)) t.complete = true;
+}
+
+function updateFitnessDrill(dt) {
+  const t = trainingState, p = t.player, level = t.level;
+
+  // auto-scroll: the level moves under you, you don't control x directly
+  t.elapsed += dt;
+  t.scrollSpeed = Math.min(PF_FIT_MAX_SPEED, PF_FIT_START_SPEED + t.elapsed * PF_FIT_ACCEL);
+  t.cameraX += t.scrollSpeed * dt;
+  p.x = t.cameraX + PF_FIT_PLAYER_SCREEN_X;
+
+  const ducking = pfHeld.duck && p.onGround;
+  const headY = (p.y + PF_PLAYER_H - PF_DRAW_H + 18) + (ducking ? PF_FIT_DUCK_HEAD_OFFSET : 0);
+  const feetY = p.y + PF_PLAYER_H;
+  const groundY = 10 * PF_TILE;
+
+  for (const ob of level.obstacles) {
+    if (ob.passed) continue;
+    const halfW = (ob.type === 'jump' ? PF_FIT_JUMP_OBSTACLE_W : PF_FIT_DUCK_OBSTACLE_W) / 2;
+    const obLeft = ob.x - halfW, obRight = ob.x + halfW;
+    const overlapping = p.x + PF_PLAYER_W > obLeft && p.x < obRight;
+
+    if (overlapping) {
+      if (ob.type === 'jump' && feetY > groundY - PF_FIT_JUMP_OBSTACLE_H) {
+        t.failed = true; t.complete = true; return;
+      }
+      if (ob.type === 'duck' && headY < PF_FIT_DUCK_BAR_Y) {
+        t.failed = true; t.complete = true; return;
+      }
+    }
+    if (p.x > obRight) { ob.passed = true; t.cleared++; }
+  }
+
+  if (level.obstacles.every(o => o.passed)) t.complete = true;
+}
+
+const DRILL_TUTORIAL_LINES = [
+  "This is the Training Pitch. Each drill trains a main stat and a smaller secondary stat — you'll see both listed under the drill's name below.",
+  "How well you actually perform in the drill decides how much you gain, a clean run banks more than a scrappy one, so it's worth taking seriously, not just clicking through.",
+  "Sprint Drill — Pace, plus a bit of Stamina. Run, jump the gaps, grab the coins.",
+  "Shooting Drill — Shooting, plus Vision. Aim and power against a keeper.",
+  "Passing Drill — Passing, plus Vision. Lead the ball to a moving target.",
+  "Heading Drill — Heading, plus Strength. Time your jump to meet the ball.",
+  "Fitness Drill — Stamina, plus Pace. An endurance run, jump and duck to survive as long as you can.",
+  "Free Kick Drill — Set Pieces, plus Shooting. Aim, power, and curve it past a wall.",
+  "Pick whichever's weakest if you're chasing the league average, or whatever you fancy — it's your career."
+];
+
+function renderDrillSelect() {
+  ctx.fillStyle = '#233';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#fff';
+  ctx.font = '14px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('Choose a drill', canvas.width / 2, 140);
+
+  const drills = [
+    { key: 'sprint', label: 'Sprint Drill', color: '#2e5c3a', action: () => { trainingState = newPlatformerRun(); } },
+    { key: 'shoot', label: 'Shooting Drill', color: '#5c3a2e', action: () => { trainingState = newShootRun(); } },
+    { key: 'pass', label: 'Passing Drill', color: '#2e3a5c', action: () => { trainingState = newPassRun(); } },
+    { key: 'heading', label: 'Heading Drill', color: '#5c2e5c', action: () => { trainingState = newHeadingRun(); } },
+    { key: 'fitness', label: 'Fitness Drill', color: '#5c5c2e', action: () => { trainingState = newFitnessRun(); } },
+    { key: 'freekick', label: 'Free Kick Drill', color: '#6b4a1e', action: () => { fkState = newFreeKickRun(); goToScene('FREEKICK'); } }
+  ];
+  drills.forEach((d, i) => {
+    const y = 162 + i * 44;
+    drawButton(canvas.width / 2 - 100, y, 200, 34, d.label, d.action, d.color, 10);
+    const map = DRILL_STAT_MAP[d.key];
+    ctx.fillStyle = '#9ab';
+    ctx.font = '8px monospace';
+    ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}`, canvas.width / 2, y + 34 + 9);
+  });
+
+  drawButton(canvas.width / 2 - 100, 440, 95, 30, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
+  drawButton(canvas.width / 2 + 5, 440, 95, 30, 'Tutorial', () => openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES), '#3d3d5c', 10);
+
+  if (!saveData.agentDrillsExplained && !dialogue) {
+    saveData.agentDrillsExplained = true;
+    saveGame();
+    openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES);
+  }
+}
+
+function renderTraining() {
+  if (!trainingState) { renderDrillSelect(); return; }
+  const t = trainingState;
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - t.lastTick) / 1000);
+  t.lastTick = now;
+  updateTraining(dt);
+
+  ctx.fillStyle = '#7ec8e3';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, PF_VIEW_TOP, canvas.width, PF_VIEW_H);
+  ctx.clip();
+  ctx.translate(-t.cameraX, PF_VIEW_TOP);
+
+  const level = t.level;
+  const firstCol = Math.max(0, Math.floor(t.cameraX / PF_TILE) - 1);
+  const lastCol = Math.min(level.widthTiles - 1, Math.ceil((t.cameraX + canvas.width) / PF_TILE) + 1);
+  for (let col = firstCol; col <= lastCol; col++) {
+    for (let row = 0; row < level.heightTiles; row++) {
+      if (pfSolidAt(level, col, row)) {
+        const img = (col + row) % 2 === 0 ? pfTiles.groundA : pfTiles.groundB;
+        if (img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, col * PF_TILE, row * PF_TILE, PF_TILE, PF_TILE);
+        }
+      }
+    }
+    if (level.coins) {
+      for (const c of level.coins) {
+        if (c.taken || c.x !== col) continue;
+        ctx.fillStyle = '#ffd23f';
+        ctx.beginPath();
+        ctx.arc(c.x * PF_TILE + PF_TILE / 2, c.y * PF_TILE + PF_TILE / 2, PF_TILE * 0.3, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#a87b00';
+        ctx.stroke();
+      }
+    }
+  }
+
+  if (t.drillType === 'sprint') {
+    const fx = level.flag.x * PF_TILE, fy = level.flag.y * PF_TILE;
+    ctx.fillStyle = '#888';
+    ctx.fillRect(fx + PF_TILE / 2 - 2, fy - PF_TILE, 4, PF_TILE * 2);
+    ctx.fillStyle = '#3ea23e';
+    ctx.beginPath();
+    ctx.moveTo(fx + PF_TILE / 2 + 2, fy - PF_TILE);
+    ctx.lineTo(fx + PF_TILE / 2 + 24, fy - PF_TILE + 10);
+    ctx.lineTo(fx + PF_TILE / 2 + 2, fy - PF_TILE + 20);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  if (t.drillType === 'shoot') {
+    for (const target of level.targets) {
+      if (target.hit) continue;
+      // simple skittle/pin shape
+      ctx.fillStyle = '#e8e8e8';
+      ctx.fillRect(target.x - 8, target.y - 30, 16, 30);
+      ctx.beginPath();
+      ctx.arc(target.x, target.y - 32, 9, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#a33';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(target.x - 8, target.y - 30, 16, 30);
+    }
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(t.ball.x, t.ball.y, 8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#333';
+    ctx.stroke();
+  }
+
+  if (t.drillType === 'pass') {
+    // highlight the target your next PASS will actually be aimed at
+    const nextTarget = level.targets.find(tg => !tg.resolved);
+    for (const target of level.targets) {
+      if (target.resolved) continue;
+      if (target === nextTarget) {
+        ctx.strokeStyle = '#ffd23f';
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(target.x, target.currentY, 20, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      ctx.fillStyle = target.success === false ? '#c66' : '#6a8ac6';
+      ctx.beginPath();
+      ctx.arc(target.x, target.currentY, 14, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#233';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+    // the ball itself — sits at the boot until PASS is tapped, then actually travels
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.arc(t.ball.x, t.ball.y, 7, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#333';
+    ctx.stroke();
+  }
+
+  if (t.drillType === 'heading') {
+    for (const s of level.stations) {
+      // goal marker — purely a visual cue for where you're aiming, near the top
+      ctx.strokeStyle = '#3ea23e';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(s.x, PF_HEAD_START_Y - 20, 22, Math.PI, 0);
+      ctx.stroke();
+
+      if (s.triggered && !s.resolved) {
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(s.x, s.ballY, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      } else if (!s.triggered) {
+        ctx.fillStyle = 'rgba(255,255,255,0.5)';
+        ctx.beginPath();
+        ctx.arc(s.x, PF_HEAD_START_Y, 10, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (s.bouncing) {
+        ctx.fillStyle = '#fff';
+        ctx.beginPath();
+        ctx.arc(s.x, s.bounceY, 10, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#333';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
+  }
+
+  if (t.drillType === 'fitness') {
+    const groundY = 10 * PF_TILE;
+    for (const ob of level.obstacles) {
+      if (ob.type === 'jump') {
+        const coneImg = loadSprite('f_cone1', 'furniture-training-cone.png');
+        if (coneImg.complete && coneImg.naturalWidth > 0) {
+          const cw = PF_FIT_JUMP_OBSTACLE_W * 1.4, ch = PF_FIT_JUMP_OBSTACLE_H * 1.15;
+          ctx.drawImage(coneImg, ob.x - cw / 2, groundY - ch, cw, ch);
+        } else {
+          ctx.fillStyle = '#c96a3a';
+          ctx.fillRect(ob.x - PF_FIT_JUMP_OBSTACLE_W / 2, groundY - PF_FIT_JUMP_OBSTACLE_H, PF_FIT_JUMP_OBSTACLE_W, PF_FIT_JUMP_OBSTACLE_H);
+        }
+      } else {
+        // duck bar — a beam you must stay under, drawn hanging down from the top
+        ctx.fillStyle = '#6a8ac6';
+        ctx.fillRect(ob.x - PF_FIT_DUCK_OBSTACLE_W / 2, 0, PF_FIT_DUCK_OBSTACLE_W, PF_FIT_DUCK_BAR_Y + 10);
+        ctx.strokeStyle = '#233';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(ob.x - PF_FIT_DUCK_OBSTACLE_W / 2, 0, PF_FIT_DUCK_OBSTACLE_W, PF_FIT_DUCK_BAR_Y + 10);
+      }
+    }
+  }
+
+  // player — reuses the actual player sprite from the hub; LPC's left/right walk
+  // rows are drawn in side profile, which is exactly what this view needs
+  const p = t.player;
+  // fitness's duck has no dedicated sprite — fake a crouch by squashing the
+  // existing frame vertically, anchored at the feet, rather than risk pulling
+  // the wrong pose off the sheet (bitten by that before)
+  const isDucking = t.drillType === 'fitness' && pfHeld.duck && p.onGround;
+  const drawH = isDucking ? PF_DRAW_H * 0.62 : PF_DRAW_H;
+  const drawW = isDucking ? PF_DRAW_W * 1.18 : PF_DRAW_W;
+  const pfDrawX = p.x + PF_PLAYER_W / 2 - drawW / 2;
+  const pfDrawY = p.y + PF_PLAYER_H - drawH;
+  {
+    const pfIm = chFrame('player', p.facing === 'left' ? 'left' : 'right', p.animFrame);
+    if (pfIm) {
+      const w = 96 * (isDucking ? 1.18 : 1), h = 96 * (isDucking ? 0.62 : 1);
+      ctx.drawImage(pfIm, p.x + PF_PLAYER_W / 2 - w / 2, p.y + PF_PLAYER_H - h + 8, w, h);
+    } else {
+      ctx.fillStyle = '#ffe066';
+      ctx.fillRect(p.x, p.y, PF_PLAYER_W, PF_PLAYER_H);
+    }
+  }
+  ctx.restore();
+  ctx.lineWidth = 1;
+
+  // HUD strip — sits below the global status bar, not overlapping it
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, PF_VIEW_TOP - 40, canvas.width, 40);
+  ctx.fillStyle = '#fff';
+  ctx.font = '13px monospace';
+  ctx.textAlign = 'left';
+  const drillNames = { sprint: 'Sprint Drill', shoot: 'Shooting Drill', pass: 'Passing Drill', heading: 'Heading Drill', fitness: 'Fitness Drill' };
+  if (t.drillType === 'sprint') ctx.fillText(`Coins: ${t.coinsCollected}/${t.level.coins.length}`, 10, PF_VIEW_TOP - 20);
+  else if (t.drillType === 'shoot') ctx.fillText(`Hits: ${t.hits}/${t.level.targets.length}  Misses: ${t.misses || 0}`, 10, PF_VIEW_TOP - 20);
+  else if (t.drillType === 'pass') {
+    ctx.fillText(`Passes: ${t.successes}/${t.level.targets.length}`, 10, PF_VIEW_TOP - 20);
+  }
+  else if (t.drillType === 'heading') {
+    ctx.fillText(`Headers: ${t.headers}/${t.level.stations.length}  Misses: ${t.misses || 0}`, 10, PF_VIEW_TOP - 20);
+  }
+  else if (t.drillType === 'fitness') {
+    ctx.fillText(`Cleared: ${t.cleared}/${t.level.obstacles.length}  Time: ${t.elapsed.toFixed(1)}s`, 10, PF_VIEW_TOP - 20);
+  }
+  ctx.textAlign = 'center';
+  ctx.fillText(drillNames[t.drillType], canvas.width / 2, PF_VIEW_TOP - 20);
+
+  drawButton(canvas.width - 90, PF_VIEW_TOP - 36, 80, 30, 'Leave', () => { trainingState = null; goToScene('HUB'); }, '#5c2e2e', 10);
+
+  // feedback text ("NICE PASS!" / "MISSED" / "MISS" / "HEADER!")
+  if ((t.drillType === 'pass' || t.drillType === 'shoot' || t.drillType === 'heading') && t.feedback) {
+    ctx.fillStyle = t.feedback.color;
+    ctx.font = 'bold 15px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(t.feedback.text, canvas.width / 2, PF_VIEW_TOP + 40);
+  }
+
+  // on-screen controls — fitness has no left/right (auto-scrolling) and uses
+  // a hold-to-duck button in that space instead; every other drill keeps
+  // left/right/jump, plus a drill-specific action button for shoot/pass
+  if (t.drillType === 'fitness') {
+    drawButton(8, PF_VIEW_TOP + PF_VIEW_H + 14, 162, 44, 'DUCK (hold)', () => {}, pfHeld.duck ? '#4a6a8a' : '#333', 12);
+  } else {
+    drawButton(8, PF_VIEW_TOP + PF_VIEW_H + 14, 70, 44, '◀', () => {}, pfHeld.left ? '#4a6a4a' : '#333', 16);
+    drawButton(84, PF_VIEW_TOP + PF_VIEW_H + 14, 70, 44, '▶', () => {}, pfHeld.right ? '#4a6a4a' : '#333', 16);
+  }
+  drawButton(180, PF_VIEW_TOP + PF_VIEW_H + 14, 70, 44, 'JUMP', pfJump, '#3d5c3d', 10);
+  if (t.drillType === 'shoot' || t.drillType === 'pass') {
+    const actionLabel = { shoot: 'SHOOT', pass: 'PASS' }[t.drillType];
+    drawButton(256, PF_VIEW_TOP + PF_VIEW_H + 14, 96, 44, actionLabel, pfDoAction, '#5c3d3d', 12);
+  }
+
+  if (t.complete) {
+    if (!t.statGain) {
+      let ratio = 0;
+      if (t.drillType === 'sprint') ratio = t.level.coins.length ? t.coinsCollected / t.level.coins.length : 0;
+      else if (t.drillType === 'shoot') ratio = t.level.targets.length ? t.hits / t.level.targets.length : 0;
+      else if (t.drillType === 'pass') ratio = t.level.targets.length ? t.successes / t.level.targets.length : 0;
+      else if (t.drillType === 'heading') ratio = t.level.stations.length ? t.headers / t.level.stations.length : 0;
+      else if (t.drillType === 'fitness') ratio = t.level.obstacles.length ? t.cleared / t.level.obstacles.length : 0;
+      t.statGain = applyDrillStatGain(t.drillType, ratio);
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.7)';
+    ctx.fillRect(0, canvas.height / 2 - 70, canvas.width, 180);
+    ctx.fillStyle = t.drillType === 'fitness' && t.failed ? '#e08a8a' : '#8ae08a';
+    ctx.font = 'bold 16px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(t.drillType === 'fitness' && t.failed ? 'Caught out!' : 'Drill complete!', canvas.width / 2, canvas.height / 2 - 44);
+    ctx.font = '11px monospace';
+    ctx.fillStyle = '#fff';
+    let summary = '';
+    if (t.drillType === 'sprint') summary = `Coins collected: ${t.coinsCollected}/${t.level.coins.length}`;
+    else if (t.drillType === 'shoot') summary = `Targets hit: ${t.hits}/${t.level.targets.length} (misses: ${t.misses || 0})`;
+    else if (t.drillType === 'pass') summary = `Successful passes: ${t.successes}/${t.level.targets.length}`;
+    else if (t.drillType === 'heading') summary = `Headers: ${t.headers}/${t.level.stations.length} (misses: ${t.misses || 0})`;
+    else if (t.drillType === 'fitness') summary = `Survived ${t.elapsed.toFixed(1)}s — cleared ${t.cleared}/${t.level.obstacles.length} obstacles`;
+    ctx.fillText(summary, canvas.width / 2, canvas.height / 2 - 20);
+
+    if (t.drillType === 'sprint' && t.finishSeconds != null) {
+      const g = pfGradeFor(t.finishSeconds);
+      const missed = t.level.coins.length - t.coinsCollected;
+      ctx.font = 'bold 14px monospace';
+      ctx.fillStyle = g.color;
+      ctx.fillText(`${g.grade} — ${t.finishSeconds.toFixed(1)}s`, canvas.width / 2, canvas.height / 2 + 2);
+      ctx.font = '9px monospace';
+      ctx.fillStyle = '#aaa';
+      const penaltyNote = missed > 0 ? `(${t.rawSeconds.toFixed(1)}s + ${missed}×${PF_COIN_MISS_PENALTY}s missed-coin penalty)` : `(no coins missed)`;
+      ctx.fillText(penaltyNote, canvas.width / 2, canvas.height / 2 + 16);
+      ctx.font = '10px monospace';
+      ctx.fillStyle = '#ddd';
+      ctx.fillText(g.reward, canvas.width / 2, canvas.height / 2 + 30);
+    }
+
+    ctx.font = '10px monospace';
+    ctx.fillStyle = '#8ae08a';
+    ctx.fillText(`${t.statGain.mainLabel} +${t.statGain.mainGain}, ${t.statGain.secondaryLabel} +${t.statGain.secondaryGain}  (Stamina -${t.statGain.staminaCost})`, canvas.width / 2, canvas.height / 2 + (t.drillType === 'sprint' ? 46 : 8));
+
+    drawButton(canvas.width / 2 - 80, canvas.height / 2 + (t.drillType === 'sprint' ? 60 : 24), 160, 32, 'Back to Training Menu', () => {
+      trainingState = null;
+    }, '#3d3d5c', 9);
+  }
+}
+
+function getSelectionStatus() {
+  if (saveData.stamina < 30) return 'left_out';
+  if (saveData.stamina < 50) return 'bench';
+  return 'starting';
+}
+
+let matchState = null;
+
+const MATCH_SIM_TEXTS = [
+  "Local FC knock it around patiently, probing for a gap.",
+  "A crunching tackle on {name} in midfield, the ref waves play on.",
+  "The opposition win a corner, defended well.",
+  "Both sides trade possession, nothing doing just yet.",
+  "A quick break forward from {name}, but the final ball goes astray.",
+  "The manager barks instructions from the touchline, eyes on {name}."
+];
+
+// A "handful" of interactive moments per match — one of each type, order shuffled.
+// Kept fixed-probability for now (Phase 1); Phase 2 will weight these by stats/relationships.
+// ---- Event frequency: how many chances you get, and of what type ----
+// Rough league baseline that scales with club level — used as the yardstick
+// for whether a stat is "good for this league" or not.
+function leagueBaseline() {
+  return 30 + (saveData.level - 1) * 6;
+}
+
+// ---- League: table, fixtures, lightweight simulation of the rest of the division ----
+const LEAGUE_TEAM_NAMES = ["Rivermead Town", "Ashby Athletic", "Kingsbridge FC", "Millfield Rovers", "Oakwell United"];
+
+function newLeagueTeam(name, isPlayer) {
+  return {
+    name, isPlayer: !!isPlayer,
+    strength: isPlayer ? leagueBaseline() : leagueBaseline() + (Math.random() * 40 - 20),
+    played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, pts: 0
+  };
+}
+
+function generateFixtures() {
+  const opponents = LEAGUE_TEAM_NAMES.slice();
+  const preseason = [];
+  for (let i = 0; i < 3; i++) {
+    preseason.push({ opponent: opponents[Math.floor(Math.random() * opponents.length)], home: Math.random() < 0.5, isPreseason: true, played: false, result: null });
+  }
+  // proper double round-robin — every opponent faced exactly once at home, once away
+  const season = [];
+  for (const opp of opponents) {
+    season.push({ opponent: opp, home: true, isPreseason: false, played: false, result: null });
+    season.push({ opponent: opp, home: false, isPreseason: false, played: false, result: null });
+  }
+  for (let i = season.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [season[i], season[j]] = [season[j], season[i]]; }
+  return preseason.concat(season);
+}
+
+function getLeague() {
+  const wrongSize = saveData.league && saveData.league.teams.length !== LEAGUE_TEAM_NAMES.length + 1;
+  if (!saveData.league || wrongSize) {
+    const teams = [newLeagueTeam(saveData.club, true)];
+    for (const name of LEAGUE_TEAM_NAMES) teams.push(newLeagueTeam(name, false));
+    saveData.league = { teams, fixtures: generateFixtures(), fixtureIndex: 0 };
+    saveGame();
+  }
+  return saveData.league;
+}
+
+function currentFixture() {
+  const league = getLeague();
+  if (league.fixtureIndex >= league.fixtures.length) return null;
+  return league.fixtures[league.fixtureIndex];
+}
+
+function simAIResult(strengthA, strengthB) {
+  const diff = strengthA - strengthB;
+  const gA = Math.max(0, Math.round(1.3 + diff / 35 + (Math.random() * 2.2 - 0.9)));
+  const gB = Math.max(0, Math.round(1.3 - diff / 35 + (Math.random() * 2.2 - 0.9)));
+  return { gA, gB };
+}
+function applyLeagueResult(team, gf, ga) {
+  team.played++; team.gf += gf; team.ga += ga;
+  if (gf > ga) { team.won++; team.pts += 3; }
+  else if (gf === ga) { team.drawn++; team.pts += 1; }
+  else team.lost++;
+}
+
+// called once the player's match reaches full-time — records the result on the
+// table and simulates a quick round of results for the rest of the division too,
+// so the table stays alive without needing to fully play every other fixture
+function processLeagueGameweek(gf, ga) {
+  const league = getLeague();
+  const fixture = currentFixture();
+  if (!fixture || fixture.played) return;
+  fixture.played = true;
+  fixture.result = { gf, ga };
+
+  if (!fixture.isPreseason) {
+    const player = league.teams.find(t => t.isPlayer);
+    const opponent = league.teams.find(t => t.name === fixture.opponent);
+    applyLeagueResult(player, gf, ga);
+    if (opponent) applyLeagueResult(opponent, ga, gf);
+
+    const others = league.teams.filter(t => !t.isPlayer && t !== opponent);
+    for (let i = others.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [others[i], others[j]] = [others[j], others[i]]; }
+    for (let i = 0; i + 1 < others.length; i += 2) {
+      const { gA, gB } = simAIResult(others[i].strength, others[i + 1].strength);
+      applyLeagueResult(others[i], gA, gB);
+      applyLeagueResult(others[i + 1], gB, gA);
+    }
+  }
+  league.fixtureIndex++;
+  saveGame();
+}
+
+function sortedStandings() {
+  return [...getLeague().teams].sort((a, b) => b.pts - a.pts || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf);
+}
+
+// This week's opponent strength — the actual fixture opponent's rating once the
+// league exists, falling back to a random spread before it's been generated.
+function opponentDifficultyForMatch() {
+  const fixture = currentFixture();
+  if (fixture) {
+    const opp = getLeague().teams.find(t => t.name === fixture.opponent);
+    if (opp) return opp.strength;
+  }
+  return leagueBaseline() + (Math.random() * 30 - 15);
+}
+const EVENT_STAT_MAP = { header: 'heading', freekick: 'setPieces', finish: 'shooting', pass: 'passing' };
+const EVENT_STAT_LABEL = { header: 'Heading', freekick: 'Set Pieces', finish: 'Shooting', pass: 'Passing' };
+
+// chance (0-100) that this event type occurs at all this match: your relevant
+// stat vs the league baseline raises it, a tougher opponent suppresses it,
+// and for passing specifically a poor Teammates relationship suppresses it too
+function eventChance(type, opponentDiff) {
+  const base = leagueBaseline();
+  const statVal = saveData.sportingStats[EVENT_STAT_MAP[type]];
+  let chance = 58 + (statVal - base) * 0.7;
+  chance -= (opponentDiff - base) * 0.35;
+  if (type === 'pass') chance += (saveData.relationshipStats.teammates - 50) * 0.4;
+  return Math.max(18, Math.min(90, chance));
+}
+
+const TEAMMATE_GOAL_TEXTS = [
+  "A teammate finishes it off clinically — Local FC ahead!",
+  "Scrappy one, but it's in! A teammate gets the goal.",
+  "A teammate curls one into the top corner — brilliant finish!",
+  "Great build-up play, and a teammate taps home from close range!"
+];
+const OPPONENT_GOAL_TEXTS = [
+  "The opposition break quickly and finish well.",
+  "A set-piece catches the defense napping, and they're on the scoresheet.",
+  "Sloppy marking, and the opposition punish it.",
+  "A well-worked move ends with the opposition finding the net."
+];
+const MATCH_MIN_BEATS = 9; // total non-bookend beats, regardless of how many interactive events there are
+
+function buildMatchBeats() {
+  const opponentDiff = opponentDifficultyForMatch();
+  const allTypes = ['header', 'freekick', 'finish', 'pass'];
+  const events = allTypes.filter(type => Math.random() * 100 < eventChance(type, opponentDiff));
+  const missingTypes = allTypes.filter(t => !events.includes(t));
+  for (let i = events.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [events[i], events[j]] = [events[j], events[i]];
+  }
+
+  // how much stronger/weaker you are than this opponent, used to weight who's
+  // more likely to score during the simulated (non-interactive) beats
+  const strengthEdge = leagueBaseline() - opponentDiff;
+
+  const slots = events.map(ev => ({ kind: 'event', type: ev }));
+  while (slots.length < MATCH_MIN_BEATS) {
+    const roll = Math.random();
+    if (roll < 0.14 + strengthEdge * 0.003) {
+      slots.push({ kind: 'sim', text: TEAMMATE_GOAL_TEXTS[Math.floor(Math.random() * TEAMMATE_GOAL_TEXTS.length)], scoreFor: 1 });
+    } else if (roll < 0.28 - strengthEdge * 0.003) {
+      slots.push({ kind: 'sim', text: OPPONENT_GOAL_TEXTS[Math.floor(Math.random() * OPPONENT_GOAL_TEXTS.length)], scoreAgainst: 1 });
+    } else {
+      const line = MATCH_SIM_TEXTS[Math.floor(Math.random() * MATCH_SIM_TEXTS.length)];
+      slots.push({ kind: 'sim', text: line.replace('{name}', getPlayerName()) });
+    }
+  }
+  for (let i = slots.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [slots[i], slots[j]] = [slots[j], slots[i]];
+  }
+
+  const beats = [{ kind: 'sim', text: `Kick off! Local FC, with ${getPlayerName()} in the side, get the match underway.` }];
+  beats.push(...slots);
+  beats.push({ kind: 'sim', text: "Injury time — one last push." });
+  return { beats, missingTypes, opponentDiff };
+}
+
+function startMatch() {
+  const status = getSelectionStatus();
+  const targetMinutes = status === 'starting' ? 90 : status === 'bench' ? 30 : 0;
+  const fixture = currentFixture();
+  const opponentName = fixture ? fixture.opponent : 'Opposition';
+  const isHome = fixture ? fixture.home : true;
+  const { beats, missingTypes, opponentDiff } = buildMatchBeats();
+  matchState = {
+    status, minutesPlayed: 0, targetMinutes,
+    subbedOff: false, finished: targetMinutes === 0,
+    beats, beatIndex: 0, opponentName, isHome,
+    homeScore: 0, awayScore: 0,
+    eventLog: [], missingTypes, opponentDiff,
+    eventSub: null // holds whatever sub-state the current inline event needs
+  };
+}
+
+// applies time + a match beat's worth of stamina drain, checks for subs/full time
+function matchAdvanceBeat() {
+  const m = matchState;
+  const perBeatMinutes = Math.round(m.targetMinutes / (m.beats.length - 1)) || 10;
+  m.minutesPlayed = Math.min(m.targetMinutes, m.minutesPlayed + perBeatMinutes);
+  const drain = Math.round(30 * (perBeatMinutes / 90));
+  saveData.stamina = Math.max(0, saveData.stamina - drain);
+  saveGame();
+
+  m.beatIndex++;
+  m.eventSub = null;
+
+  const newBeat = matchCurrentBeat();
+  if (newBeat) {
+    if (newBeat.scoreFor) m.homeScore += newBeat.scoreFor;
+    if (newBeat.scoreAgainst) m.awayScore += newBeat.scoreAgainst;
+  }
+
+  if (saveData.stamina < 20 && m.status === 'starting' && !m.subbedOff) {
+    m.subbedOff = true;
+    m.finished = true;
+  } else if (m.beatIndex >= m.beats.length || m.minutesPlayed >= m.targetMinutes) {
+    m.finished = true;
+  }
+
+  if (m.finished && !m.buzzApplied) {
+    m.buzzApplied = true;
+    const eventsWon = m.eventLog.filter(e => e.success).length;
+    const buzzGain = Math.round(m.homeScore * 4 + eventsWon * 1);
+    saveData.buzz = Math.max(0, saveData.buzz + buzzGain);
+    m.buzzGain = buzzGain;
+    processLeagueGameweek(m.homeScore, m.awayScore);
+    saveData.matchPlayedThisWeek = true;
+    saveGame();
+  }
+}
+
+function matchCurrentBeat() {
+  return matchState.beats[Math.min(matchState.beatIndex, matchState.beats.length - 1)];
+}
+
+function matchLogEvent(type, success) {
+  matchState.eventLog.push({ type, success });
+  if (success && (type === 'finish' || type === 'freekick')) { matchState.homeScore++; recordGoal(); }
+  // performance-based relationship nudges — small, matches the "play well/badly" idea directly
+  const track = type === 'pass' ? 'teammates' : type === 'header' ? 'manager' : null;
+  if (track) saveData.relationshipStats[track] = Math.max(0, saveData.relationshipStats[track] + (success ? 1 : -1));
+}
+
+// ---- Header event (inline, single moment) ----
+const HEADER_WIN_TEXTS = ["Flicked it on brilliantly!", "Powered header, teammate's through!", "Nodded it down perfectly!"];
+const HEADER_MISS_TEXTS = ["Miss-timed the jump.", "Got underneath it, no contact.", "Ball drifted just out of reach."];
+const HEADER_GOAL_TEXTS = ["GOAL! What a header!", "Thumped in, keeper had no chance!"];
+const HEADER_GOAL_MISS_TEXTS = ["Straight at the keeper.", "Glanced wide of the post."];
+const MATCH_TEAMMATE_SPOT = { x: 275, y: 340 };
+const MATCH_OPPOSITION_SPOT = { x: 85, y: 340 };
+const HEADER_GOAL_TARGET = { x: 190, y: 108 };
+const HEADER_GOAL_MISS_TARGET = { x: 268, y: 65 };
+
+function matchStartHeader() {
+  // one in three headers is a direct chance at goal rather than a flick-on
+  const isChance = Math.random() < 0.33;
+  // chance headers come in as a looping cross from one wing rather than straight down
+  const crossFrom = Math.random() < 0.5 ? 70 : 310;
+  matchState.eventSub = { y: 40, speed: 185, sweetLo: 255, sweetHi: 285, resolved: false, isChance, travelT: 0, travelStart: null, crossFrom };
+}
+function matchUpdateHeader(dt) {
+  const s = matchState.eventSub;
+  if (!s.resolved) {
+    s.y += s.speed * dt;
+    if (s.y > 380) {
+      s.resolved = true; s.success = false;
+      s.travelStart = { x: matchHeaderFallX(s), y: s.y };
+      s.text = s.isChance ? HEADER_GOAL_MISS_TEXTS[Math.floor(Math.random() * HEADER_GOAL_MISS_TEXTS.length)]
+                           : HEADER_MISS_TEXTS[Math.floor(Math.random() * HEADER_MISS_TEXTS.length)];
+      matchLogEvent('header', false);
+    }
+  } else if (s.travelT < 1) {
+    s.travelT = Math.min(1, s.travelT + dt / 0.5);
+  }
+}
+function matchHeadTap() {
+  const s = matchState.eventSub;
+  if (!s || s.resolved) return;
+  s.resolved = true;
+  s.travelStart = { x: matchHeaderFallX(s), y: s.y };
+  s.success = s.y >= s.sweetLo && s.y <= s.sweetHi;
+  if (s.isChance) {
+    s.text = s.success ? HEADER_GOAL_TEXTS[Math.floor(Math.random() * HEADER_GOAL_TEXTS.length)]
+                        : HEADER_GOAL_MISS_TEXTS[Math.floor(Math.random() * HEADER_GOAL_MISS_TEXTS.length)];
+    if (s.success) { matchState.homeScore++; recordGoal(); }
+  } else {
+    s.text = s.success ? HEADER_WIN_TEXTS[Math.floor(Math.random() * HEADER_WIN_TEXTS.length)]
+                        : HEADER_MISS_TEXTS[Math.floor(Math.random() * HEADER_MISS_TEXTS.length)];
+  }
+  matchLogEvent('header', s.success);
+}
+// where the ball should actually be drawn this frame — still falling, or
+// travelling toward wherever it ended up (teammate/opposition/goal)
+function matchHeaderFallX(s) {
+  if (!s.isChance) return canvas.width / 2;
+  // looping cross: starts wide on a wing, but must be fully centred before it
+  // reaches the sweet-spot window, or the circle indicator can never be accurate
+  const convergeBy = s.sweetLo - 30; // fully centred with margin to spare
+  const progress = Math.min(1, (s.y - 40) / (convergeBy - 40));
+  return s.crossFrom + (canvas.width / 2 - s.crossFrom) * progress;
+}
+function matchHeaderBallPos(s) {
+  if (!s.resolved) return { x: matchHeaderFallX(s), y: s.y };
+  const target = s.isChance
+    ? (s.success ? HEADER_GOAL_TARGET : HEADER_GOAL_MISS_TARGET)
+    : (s.success ? MATCH_TEAMMATE_SPOT : MATCH_OPPOSITION_SPOT);
+  return {
+    x: s.travelStart.x + (target.x - s.travelStart.x) * s.travelT,
+    y: s.travelStart.y + (target.y - s.travelStart.y) * s.travelT
+  };
+}
+
+// ---- Finishing chance (inline, single AIM meter vs a keeper) ----
+// Note: a proper goal+keeper+aim+power version (like Free Kick) is planned next —
+// this stays as the simpler single-meter version for now.
+// zones left-to-right: wide (miss) | green (score) | keeper (miss) | green (score) | wide (miss)
+const FINISH_WIDE = 0.17, FINISH_GREEN = 0.08; // keeper covers the remaining middle band
+function matchStartFinish() {
+  matchState.eventSub = {
+    meterT: 0, meterDir: 1,
+    zoneLo: FINISH_WIDE, zoneHi: FINISH_WIDE + FINISH_GREEN,           // left green band
+    zoneLo2: 1 - FINISH_WIDE - FINISH_GREEN, zoneHi2: 1 - FINISH_WIDE, // right green band
+    resolved: false, travelT: 0
+  };
+}
+function matchUpdateFinish(dt) {
+  const s = matchState.eventSub;
+  if (!s.resolved) {
+    s.meterT += (dt / 0.85) * s.meterDir;
+    if (s.meterT >= 1) { s.meterT = 1; s.meterDir = -1; }
+    if (s.meterT <= 0) { s.meterT = 0; s.meterDir = 1; }
+  } else if (s.travelT < 1) {
+    s.travelT = Math.min(1, s.travelT + dt / 0.4);
+  }
+}
+function matchFinishTap() {
+  const s = matchState.eventSub;
+  if (!s || s.resolved) return;
+  s.resolved = true;
+  const t = s.meterT;
+  // only the two green bands score — the middle is the keeper, the extremes are wide of the post
+  s.success = (t > s.zoneLo && t < s.zoneHi) || (t > s.zoneLo2 && t < s.zoneHi2);
+  matchLogEvent('finish', s.success);
+}
+
+// ---- Pass to pick (inline) ----
+// Three teammates, one role each: marked (lose it), attacking (push forward),
+// defensive (safe recycle). A highlight cycles between them — tap while your
+// target is lit. Times out after 3 full loops.
+const PASS_STEP_TIME = 0.46; // ~10% slower than the original 0.42
+const PASS_MAX_LOOPS = 3;
+const PASS_INTRO_TIME = 1.3; // pre-warning pause before the flashing cycle starts
+// each role has a small pool of plausible spots — picked fresh each event so
+// the picture looks a bit different (and isn't just 3 fixed dots) every time
+const PASS_ATTACK_SPOTS = [{ x: 65, y: 195 }, { x: 180, y: 165 }, { x: 295, y: 195 }];
+const PASS_DEFEND_SPOTS = [{ x: 110, y: 430 }, { x: 180, y: 445 }, { x: 250, y: 430 }];
+const PASS_SIDE_SPOTS = [{ x: 40, y: 300 }, { x: 320, y: 300 }, { x: 60, y: 330 }, { x: 300, y: 330 }];
+
+function matchStartPass() {
+  const roles = ['marked', 'attacking', 'defensive'];
+  for (let i = roles.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [roles[i], roles[j]] = [roles[j], roles[i]];
+  }
+  const pool = { attacking: PASS_ATTACK_SPOTS, defensive: PASS_DEFEND_SPOTS, marked: PASS_SIDE_SPOTS };
+  const positions = roles.map(role => pool[role][Math.floor(Math.random() * pool[role].length)]);
+  const markedIdx = roles.indexOf('marked');
+  const oppositionPos = { x: positions[markedIdx].x + (positions[markedIdx].x < 180 ? 26 : -26), y: positions[markedIdx].y - 14 };
+  matchState.eventSub = {
+    roles, positions, oppositionPos,
+    pitchVariant: Math.random() < 0.5 ? 'byline' : 'circle',
+    phase: 'intro', introTimer: PASS_INTRO_TIME, travelT: 0,
+    stepIndex: 0, stepTimer: 0, loops: 0, resolved: false
+  };
+}
+function matchUpdatePass(dt) {
+  const s = matchState.eventSub;
+  if (s.resolved) {
+    if (s.travelT < 1) s.travelT = Math.min(1, s.travelT + dt / 0.4);
+    return;
+  }
+  if (s.phase === 'intro') {
+    s.introTimer -= dt;
+    if (s.introTimer <= 0) s.phase = 'active';
+    return;
+  }
+  s.stepTimer += dt;
+  if (s.stepTimer >= PASS_STEP_TIME) {
+    s.stepTimer = 0;
+    s.stepIndex = (s.stepIndex + 1) % 3;
+    if (s.stepIndex === 0) {
+      s.loops++;
+      if (s.loops >= PASS_MAX_LOOPS) {
+        s.resolved = true; s.success = false; s.role = 'timeout';
+        s.text = "You hold on too long — the chance is gone.";
+        s.travelT = 0;
+        matchLogEvent('pass', false);
+      }
+    }
+  }
+}
+function matchPickTeammate() {
+  const s = matchState.eventSub;
+  if (!s || s.resolved || s.phase !== 'active') return;
+  s.resolved = true;
+  s.travelT = 0;
+  s.pickedIndex = s.stepIndex;
+  const role = s.roles[s.stepIndex];
+  s.role = role;
+  const name = getPlayerName();
+
+  if (role === 'marked') {
+    s.success = false;
+    s.text = Math.random() < 0.5
+      ? `Intercepted! Their marker read ${name} all the way.`
+      : `Half-blocked — the ball breaks loose and they clear it.`;
+  } else if (role === 'attacking') {
+    const roll = Math.random();
+    if (roll < 0.4) {
+      s.success = false;
+      s.text = `Snuffed out — the defender recovers just in time.`;
+    } else if (roll < 0.75) {
+      s.success = false;
+      s.text = `A half-chance, but it comes to nothing.`;
+    } else {
+      s.success = true;
+      s.text = `${name} ${pconj('finds')} the gap — GOAL!`;
+      matchState.homeScore++;
+      recordAssist();
+    }
+  } else {
+    s.success = true;
+    s.text = Math.random() < 0.6
+      ? `Safe ball backwards — ${name} ${pconj('recycles')} possession.`
+      : `Nearly caught out, but ${name} ${pconj('keeps')} composure and ${pconj('finds')} the pass.`;
+  }
+  matchLogEvent('pass', s.success);
+}
+
+function matchStartFreeKick() {
+  fkReturnScene = 'MATCH';
+  fkState = newFreeKickRun(1, (fk) => {
+    matchState.eventSub = { resolved: true, success: fk.scored > 0 };
+    matchLogEvent('freekick', fk.scored > 0);
+  });
+  goToScene('FREEKICK');
+}
+
+function wrapAndDrawCentered(text, cx, y, maxWidth, lineHeight) {
+  ctx.textAlign = 'center';
+  const words = text.split(' ');
+  let line = '', yy = y;
+  for (const w of words) {
+    const test = line + w + ' ';
+    if (ctx.measureText(test).width > maxWidth && line) {
+      ctx.fillText(line, cx, yy);
+      line = w + ' ';
+      yy += lineHeight;
+    } else {
+      line = test;
+    }
+  }
+  ctx.fillText(line, cx, yy);
+}
+
+// ---------- Free Kick Drill ----------
+// A fixed-camera aiming minigame, deliberately separate from the platformer
+// engine (no running/jumping here, just a tap-to-stop meter sequence).
+let fkState = null;
+let fkReturnScene = 'HUB'; // where Leave/completion sends you back to — hub normally, match when triggered from a match event
+
+const FK_GOAL_Y = 130;
+const FK_GOAL_LEFT = 60, FK_GOAL_RIGHT = 300; // goal mouth, posts at these x's
+const FK_WALL_Y = 270;
+const FK_BALL_START_Y = 560;
+const FK_BALL_START_X = 180;
+const FK_AIM_MIN = 20, FK_AIM_MAX = 340;      // you can aim well wide of the posts, on purpose
+const FK_CURVE_RANGE = 150;                    // max lateral bend, either direction
+const FK_METER_PERIOD = 1.15;                  // seconds for one full sweep of a meter
+const FK_ATTEMPTS = 5;
+const FK_HELPER_ATTEMPTS = 5;                  // all attempts show the green zone for now — going blind on later attempts is a later-game feature, not yet wired to anything
+// these define the actual "green zone" boundaries — used identically by both what's
+// drawn on screen and what's checked for scoring, so there's never a mismatch between them
+const FK_POWER_GOOD_LO = 52, FK_POWER_GOOD_HI = 62;
+const FK_CURVE_GOOD_HALF = 15; // +/- around the curve that lands dead centre
+const FK_GOAL_SPRITE = loadSprite('fk_goal', 'prop-goal-white.png');
+const FK_DUMMY_SPRITE = loadSprite('fk_dummy', 'furniture-training-dummy.png');
+
+function newFreeKickRun(attempts = FK_ATTEMPTS, onComplete = null) {
+  return {
+    attempts,
+    onComplete, // optional callback fired once the whole set of attempts is done — used by match mode
+    attemptIndex: 0,
+    scored: 0,
+    results: [], // per-attempt outcome strings, for the summary
+    wallX: 180 + (Math.random() * 60 - 30),
+    wallHalfW: 46,
+    stage: 'aim', // 'aim' -> 'power' -> 'curve' -> 'flying' -> 'result'
+    meterT: 0,
+    meterDir: 1,
+    aim: null, power: null, curve: null,
+    ball: { x: FK_BALL_START_X, y: FK_BALL_START_Y },
+    flightT: 0,
+    outcome: null,
+    complete: false
+  };
+}
+
+function fkShowHelper() {
+  return fkState.attemptIndex < FK_HELPER_ATTEMPTS;
+}
+
+// where would an aim of `x` land if it went in completely straight (no curve)?
+// used to find the "safe" aim window that clears the wall.
+function fkWallBlocksAim(aimX) {
+  return Math.abs(aimX - fkState.wallX) < fkState.wallHalfW + 42;
+}
+
+function fkAdvanceStage() {
+  const t = fkState;
+  if (t.stage === 'aim') {
+    t.aim = FK_AIM_MIN + t.meterT * (FK_AIM_MAX - FK_AIM_MIN);
+    t.stage = 'power'; t.meterT = 0; t.meterDir = 1;
+  } else if (t.stage === 'power') {
+    t.power = t.meterT * 100;
+    t.stage = 'curve'; t.meterT = 0; t.meterDir = 1;
+  } else if (t.stage === 'curve') {
+    t.curve = (t.meterT - 0.5) * 2 * FK_CURVE_RANGE; // -RANGE..+RANGE
+    t.stage = 'flying'; t.flightT = 0;
+    fkResolveShot();
+  }
+}
+
+function fkResolveShot() {
+  const t = fkState;
+  const blocked = fkWallBlocksAim(t.aim);
+  let finalX = t.aim + (blocked ? 0 : t.curve); // curving only matters if it got past the wall
+  t.blocked = blocked;
+
+  if (!blocked) {
+    // figure out the real outcome now (same checks fkFinishAttempt uses) so the
+    // ball's flight can actually match it — raw aim+curve maths can land a
+    // technically-missed shot visually between the posts otherwise
+    const powerGood = t.power >= FK_POWER_GOOD_LO && t.power <= FK_POWER_GOOD_HI;
+    const idealCurve = (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - t.aim;
+    const curveGood = Math.abs(t.curve - idealCurve) <= FK_CURVE_GOOD_HALF;
+    const isGoal = powerGood && curveGood;
+    if (!isGoal && finalX > FK_GOAL_LEFT && finalX < FK_GOAL_RIGHT) {
+      // push it visually wide of whichever post is nearer, so a miss looks like a miss
+      const distLeft = finalX - FK_GOAL_LEFT, distRight = FK_GOAL_RIGHT - finalX;
+      finalX = distLeft < distRight ? FK_GOAL_LEFT - 20 : FK_GOAL_RIGHT + 20;
+    }
+  }
+  t.finalX = finalX;
+}
+
+function fkTap() {
+  if (!fkState || fkState.stage === 'flying' || fkState.stage === 'result') return;
+  fkAdvanceStage();
+}
+
+function updateFreeKick(dt) {
+  const t = fkState;
+  if (t.complete) return;
+
+  if (t.stage === 'aim' || t.stage === 'power' || t.stage === 'curve') {
+    t.meterT += (dt / FK_METER_PERIOD) * t.meterDir;
+    if (t.meterT >= 1) { t.meterT = 1; t.meterDir = -1; }
+    if (t.meterT <= 0) { t.meterT = 0; t.meterDir = 1; }
+  } else if (t.stage === 'flying') {
+    t.flightT += dt / 0.6;
+    if (t.flightT >= 1) {
+      t.flightT = 1;
+      t.stage = 'result';
+      fkFinishAttempt();
+    }
+    const ft = t.flightT;
+    const wallT = 0.5; // fraction of the flight at which the ball reaches the wall
+    if (ft <= wallT) {
+      // leg 1: from the fixed spot toward the aim direction, arriving at the wall
+      const local = ft / wallT;
+      t.ball.x = FK_BALL_START_X + (t.aim - FK_BALL_START_X) * local;
+      t.ball.y = FK_BALL_START_Y + (FK_WALL_Y - FK_BALL_START_Y) * local;
+    } else if (t.blocked) {
+      t.ball.x = t.aim; // stops dead at the wall
+      t.ball.y = FK_WALL_Y;
+    } else {
+      // leg 2: bends from the aim point toward the final (curved) resting position
+      const local = (ft - wallT) / (1 - wallT);
+      t.ball.x = t.aim + (t.finalX - t.aim) * local;
+      t.ball.y = FK_WALL_Y + (FK_GOAL_Y - FK_WALL_Y) * local;
+    }
+  }
+}
+
+function fkFinishAttempt() {
+  const t = fkState;
+  const aimGood = !t.blocked; // t.blocked is exactly "aim landed in the wall's zone"
+  const powerGood = t.power >= FK_POWER_GOOD_LO && t.power <= FK_POWER_GOOD_HI;
+  const idealCurve = (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - t.aim;
+  const curveGood = Math.abs(t.curve - idealCurve) <= FK_CURVE_GOOD_HALF;
+
+  if (t.blocked) {
+    t.outcome = 'BLOCKED BY THE WALL';
+  } else if (aimGood && powerGood && curveGood) {
+    t.outcome = 'GOAL!';
+    t.scored++;
+  } else {
+    t.outcome = 'MISS';
+  }
+  t.results.push(t.outcome);
+}
+
+function fkNextAttempt() {
+  const t = fkState;
+  t.attemptIndex++;
+  if (t.attemptIndex >= t.attempts) { t.complete = true; if (t.onComplete) t.onComplete(t); return; }
+  t.wallX = 180 + (Math.random() * 60 - 30);
+  t.stage = 'aim'; t.meterT = 0; t.meterDir = 1;
+  t.aim = null; t.power = null; t.curve = null;
+  t.ball = { x: FK_BALL_START_X, y: FK_BALL_START_Y };
+  t.flightT = 0; t.outcome = null;
+}
+
+function renderFreeKick() {
+  if (!fkState) fkState = newFreeKickRun();
+  const t = fkState;
+  const now = performance.now();
+  const dt = Math.min(0.05, (fkState.lastTick ? (now - fkState.lastTick) : 16) / 1000);
+  fkState.lastTick = now;
+  updateFreeKick(dt);
+
+  ctx.fillStyle = '#2e7d32';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = 'rgba(255,255,255,0.05)';
+  for (let y = 0; y < canvas.height; y += 30) if ((y / 30) % 2 === 0) ctx.fillRect(0, y, canvas.width, 30);
+
+  // goal
+  if (FK_GOAL_SPRITE.complete && FK_GOAL_SPRITE.naturalWidth > 0) {
+    const gw = FK_GOAL_RIGHT - FK_GOAL_LEFT + 30, gh = gw * (157 / 245);
+    ctx.drawImage(FK_GOAL_SPRITE, (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - gw / 2, FK_GOAL_Y - gh + 20, gw, gh);
+  }
+
+  // wall — opposition players shoulder to shoulder, not training dummies
+  for (let i = -1; i <= 1; i++) {
+    const wallOppImg = charSheet(['opp2', 'opp3', 'opp4'][i + 1]);
+    const dx = t.wallX + i * 40;
+    const dw = 64, dh = 64;
+    if (wallOppImg.complete && wallOppImg.naturalWidth > 0) {
+      ctx.drawImage(wallOppImg, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, dx - dw / 2, FK_WALL_Y - dh + 6, dw, dh);
+    }
+  }
+
+  // ball
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(t.ball.x, t.ball.y, 8, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = '#333';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+
+  // HUD
+  ctx.fillStyle = 'rgba(0,0,0,0.5)';
+  ctx.fillRect(0, 76, canvas.width, 34);
+  ctx.fillStyle = '#fff';
+  ctx.font = '12px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Attempt ${Math.min(t.attemptIndex + 1, t.attempts)}/${t.attempts}`, 10, 96);
+  ctx.textAlign = 'center';
+  ctx.fillText(`Score: ${t.scored}`, canvas.width / 2, 96);
+  drawButton(canvas.width - 90, 80, 80, 26, 'Leave', () => { fkState = null; goToScene(fkReturnScene); }, '#5c2e2e', 9);
+
+  // meter (aim/power/curve) with an optional green "safe zone" for early attempts
+  if (t.stage === 'aim' || t.stage === 'power' || t.stage === 'curve') {
+    const barX = 30, barY = 470, barW = canvas.width - 60, barH = 22;
+    ctx.fillStyle = '#111';
+    ctx.fillRect(barX, barY, barW, barH);
+
+    if (fkShowHelper()) {
+      ctx.fillStyle = 'rgba(120,220,120,0.55)';
+      if (t.stage === 'aim') {
+        // safe zones: anywhere that clears the wall
+        const wallLoT = (t.wallX - t.wallHalfW - 42 - FK_AIM_MIN) / (FK_AIM_MAX - FK_AIM_MIN);
+        const wallHiT = (t.wallX + t.wallHalfW + 42 - FK_AIM_MIN) / (FK_AIM_MAX - FK_AIM_MIN);
+        ctx.fillRect(barX, barY, barW * Math.max(0, wallLoT), barH);
+        ctx.fillRect(barX + barW * Math.min(1, wallHiT), barY, barW * (1 - Math.min(1, wallHiT)), barH);
+      } else if (t.stage === 'power') {
+        ctx.fillRect(barX + barW * (FK_POWER_GOOD_LO / 100), barY, barW * ((FK_POWER_GOOD_HI - FK_POWER_GOOD_LO) / 100), barH);
+      } else if (t.stage === 'curve') {
+        // a tight target around the curve that lands dead centre — matches the
+        // exact scoring check, so what's shown green is exactly what scores
+        const idealCurve = (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - t.aim;
+        const idealT = (idealCurve + FK_CURVE_RANGE) / (2 * FK_CURVE_RANGE);
+        const half = FK_CURVE_GOOD_HALF / (2 * FK_CURVE_RANGE);
+        const lo = Math.max(0, idealT - half), hi = Math.min(1, idealT + half);
+        ctx.fillRect(barX + barW * lo, barY, barW * (hi - lo), barH);
+      }
+    }
+
+    ctx.strokeStyle = '#aaa';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(barX, barY, barW, barH);
+    const markerX = barX + barW * t.meterT;
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillRect(markerX - 3, barY - 5, 6, barH + 10);
+
+    ctx.fillStyle = '#fff';
+    ctx.font = '13px monospace';
+    ctx.textAlign = 'center';
+    const stageLabel = { aim: 'AIM', power: 'POWER', curve: 'CURVE' }[t.stage];
+    ctx.fillText(stageLabel, canvas.width / 2, barY - 14);
+
+    const actionLabel = t.stage === 'curve' ? 'TAKE' : 'SET';
+    if (fkShowHelper()) {
+      ctx.font = '11px monospace';
+      ctx.fillStyle = '#9e9';
+      ctx.fillText(`green = good — tap ${actionLabel} inside it`, canvas.width / 2, barY + barH + 17);
+    }
+
+    drawButton(canvas.width / 2 - 80, barY + 44, 160, 46, actionLabel, () => {}, '#3d5c3d', 13);
+  }
+
+  // result banner
+  if (t.stage === 'result') {
+    ctx.fillStyle = 'rgba(0,0,0,0.75)';
+    ctx.fillRect(0, 380, canvas.width, 150);
+    ctx.fillStyle = t.outcome.startsWith('GOAL') ? '#8ae08a' : '#e08a8a';
+    ctx.font = 'bold 15px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(t.outcome, canvas.width / 2, 420);
+    drawButton(canvas.width / 2 - 80, 450, 160, 36, t.attemptIndex + 1 >= t.attempts ? 'See results' : 'Next attempt', fkNextAttempt, '#3d3d5c', 11);
+  }
+
+  if (t.complete) {
+    if (!t.statGain) {
+      t.statGain = applyDrillStatGain('freekick', t.attempts ? t.scored / t.attempts : 0);
+    }
+    ctx.fillStyle = 'rgba(0,0,0,0.8)';
+    ctx.fillRect(0, canvas.height / 2 - 90, canvas.width, 195);
+    ctx.fillStyle = '#ffd23f';
+    ctx.font = 'bold 17px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(fkReturnScene === 'MATCH' ? 'Free kick taken!' : 'Free Kicks complete!', canvas.width / 2, canvas.height / 2 - 50);
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(`Score: ${t.scored} points from ${t.attempts} attempts`, canvas.width / 2, canvas.height / 2 - 20);
+    ctx.font = '9px monospace';
+    ctx.fillStyle = '#ccc';
+    t.results.forEach((r, i) => ctx.fillText(`${i + 1}. ${r}`, canvas.width / 2, canvas.height / 2 + 2 + i * 13));
+    ctx.font = '10px monospace';
+    ctx.fillStyle = '#8ae08a';
+    ctx.fillText(`${t.statGain.mainLabel} +${t.statGain.mainGain}, ${t.statGain.secondaryLabel} +${t.statGain.secondaryGain}  (Stamina -${t.statGain.staminaCost})`, canvas.width / 2, canvas.height / 2 + 2 + t.results.length * 13 + 14);
+    drawButton(canvas.width / 2 - 80, canvas.height / 2 + 90, 160, 32, fkReturnScene === 'MATCH' ? 'Continue Match' : 'Back to Training Menu', () => {
+      fkState = null;
+      if (fkReturnScene === 'MATCH') goToScene('MATCH'); else goToScene('TRAINING');
+    }, '#3d3d5c', 9);
+  }
+}
+
+// Shared pitch background for match event screens — mown stripes plus one of
+// two marking contexts, so it's obviously a football pitch, not a flat panel.
+function drawMatchPitch(variant, top, height, boxTop) {
+  const stripeH = 30;
+  for (let y = top, i = 0; y < top + height; y += stripeH, i++) {
+    ctx.fillStyle = i % 2 === 0 ? '#2e7d32' : '#357a38';
+    ctx.fillRect(0, y, canvas.width, Math.min(stripeH, top + height - y));
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,0.7)';
+  ctx.lineWidth = 2;
+  if (variant === 'circle') {
+    ctx.beginPath(); ctx.arc(canvas.width / 2, top + height * 0.55, 55, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, top + height * 0.55); ctx.lineTo(canvas.width, top + height * 0.55); ctx.stroke();
+  } else {
+    // byline — a penalty box, aligned to sit right in front of wherever the goal graphic is drawn
+    const by = boxTop !== undefined ? boxTop : top;
+    ctx.strokeRect(canvas.width / 2 - 110, by, 220, 90);
+    ctx.strokeRect(canvas.width / 2 - 50, by, 100, 40);
+  }
+}
+
+const SPORTING_STAT_LABELS = { pace: 'Pace', stamina: 'Stamina', passing: 'Passing', vision: 'Vision', heading: 'Heading', shooting: 'Shooting', setPieces: 'Set Pieces', strength: 'Strength' };
+
+function renderStats() {
+  ctx.fillStyle = '#14231a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillText('My Stats', canvas.width / 2, 96);
+
+  const baseline = leagueBaseline();
+  ctx.font = '9px monospace';
+  ctx.fillStyle = '#e0c060';
+  ctx.fillText(`Yellow marker = this division's average (${Math.round(baseline)})`, canvas.width / 2, 114);
+
+  const barX = 110, barW = 210, barH = 14;
+  ctx.textAlign = 'left';
+  let y = 138;
+  for (const key of ['pace', 'stamina', 'passing', 'vision', 'heading', 'shooting', 'setPieces', 'strength']) {
+    const val = saveData.sportingStats[key];
+    ctx.fillStyle = '#fff';
+    ctx.font = '10px monospace';
+    ctx.fillText(SPORTING_STAT_LABELS[key], 10, y + 11);
+    ctx.fillStyle = '#111';
+    ctx.fillRect(barX, y, barW, barH);
+    ctx.fillStyle = val >= baseline ? '#4a9d4a' : '#9d4a4a';
+    ctx.fillRect(barX, y, barW * Math.min(1, val / 100), barH);
+    ctx.strokeStyle = '#ffd23f';
+    ctx.lineWidth = 2;
+    const markerX = barX + barW * (Math.min(100, baseline) / 100);
+    ctx.beginPath(); ctx.moveTo(markerX, y - 3); ctx.lineTo(markerX, y + barH + 3); ctx.stroke();
+    ctx.strokeStyle = '#888';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX, y, barW, barH);
+    ctx.fillStyle = '#fff';
+    ctx.font = '9px monospace';
+    ctx.fillText(String(val), barX + barW + 8, y + 11);
+    y += 30;
+  }
+
+  y += 8;
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 11px monospace';
+  ctx.fillText('Relationships', 10, y);
+  y += 20;
+  for (const key of ['teammates', 'manager', 'fans']) {
+    const val = saveData.relationshipStats[key];
+    ctx.fillStyle = '#fff';
+    ctx.font = '10px monospace';
+    ctx.fillText(key.charAt(0).toUpperCase() + key.slice(1), 10, y + 11);
+    ctx.fillStyle = '#111';
+    ctx.fillRect(barX, y, barW, barH);
+    ctx.fillStyle = '#6a8ac6';
+    ctx.fillRect(barX, y, barW * Math.min(1, Math.max(0, val) / 100), barH);
+    ctx.strokeStyle = '#888';
+    ctx.lineWidth = 1;
+    ctx.strokeRect(barX, y, barW, barH);
+    ctx.fillStyle = '#fff';
+    ctx.font = '9px monospace';
+    ctx.fillText(String(val), barX + barW + 8, y + 11);
+    y += 30;
+  }
+
+  drawButton(canvas.width / 2 - 90, y + 14, 180, 32, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c');
+}
+
+const BUZZ_SCOUT_THRESHOLD = 50; // suggested first-rung threshold — see chat for the reasoning
+
+let leagueViewMode = 'table';
+
+function renderLeague() {
+  ctx.fillStyle = '#14231a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillText(leagueViewMode === 'table' ? 'League Table' : 'Fixtures', canvas.width / 2, 88);
+
+  drawButton(canvas.width / 2 - 100, 100, 95, 26, 'Table', () => { leagueViewMode = 'table'; }, leagueViewMode === 'table' ? '#2e4d2e' : '#3d3d5c', 9);
+  drawButton(canvas.width / 2 + 5, 100, 95, 26, 'Fixtures', () => { leagueViewMode = 'fixtures'; }, leagueViewMode === 'fixtures' ? '#2e4d2e' : '#3d3d5c', 9);
+
+  if (leagueViewMode === 'table') {
+    const standings = sortedStandings();
+    ctx.textAlign = 'left';
+    ctx.font = '8px monospace';
+    ctx.fillStyle = '#aaa';
+    let y = 140;
+    ctx.fillText('Pos  Team', 10, y);
+    ctx.fillText('P   W  D  L  Pts', 250, y);
+    y += 15;
+    standings.forEach((t, i) => {
+      const pos = i + 1;
+      let color = '#ccc';
+      if (pos === 1) color = '#8ae08a'; // champion — promoted
+      if (saveData.level > 1 && pos === standings.length) color = '#e08a8a'; // bottom — relegated, only once out of the bottom tier
+      if (t.isPlayer) color = '#6ecbff';
+      ctx.fillStyle = color;
+      ctx.font = '9px monospace';
+      ctx.fillText(`${pos}. ${t.name}${t.isPlayer ? ' (You)' : ''}`, 10, y);
+      ctx.fillText(`${t.played}  ${t.won}  ${t.drawn}  ${t.lost}  ${t.pts}`, 250, y);
+      y += 15;
+    });
+    y += 12;
+    ctx.fillStyle = '#e0c060';
+    ctx.font = '8px monospace';
+    wrapAndDrawCentered("Champions get the trophy and promotion. Once you're out of the bottom division, finishing bottom means relegation.", canvas.width / 2, y, 320, 11);
+  } else {
+    const league = getLeague();
+    ctx.textAlign = 'left';
+    ctx.font = '9px monospace';
+    let y = 140;
+    league.fixtures.forEach((f, i) => {
+      const isNext = i === league.fixtureIndex;
+      ctx.fillStyle = f.played ? '#888' : (isNext ? '#ffd23f' : '#ccc');
+      const tag = f.isPreseason ? '[PRE] ' : '';
+      const venue = f.home ? 'vs' : '@';
+      let line = `${tag}${venue} ${f.opponent}`;
+      if (f.played && f.result) line += `   ${f.result.gf}-${f.result.ga}`;
+      ctx.fillText(line, 20, y);
+      y += 15;
+    });
+  }
+
+  drawButton(canvas.width / 2 - 90, 590, 180, 30, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 10);
+}
+
+function renderCareerStats() {
+  ctx.fillStyle = '#14231a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 15px monospace';
+  ctx.fillText('Career Stats', canvas.width / 2, 90);
+
+  // Buzz
+  ctx.font = 'bold 12px monospace';
+  ctx.fillStyle = '#ffd23f';
+  ctx.fillText(`Buzz: ${saveData.buzz} / ${BUZZ_SCOUT_THRESHOLD}`, canvas.width / 2, 114);
+  const buzzBarX = canvas.width / 2 - 100, buzzBarW = 200;
+  ctx.fillStyle = '#111'; ctx.fillRect(buzzBarX, 120, buzzBarW, 10);
+  ctx.fillStyle = '#ffd23f'; ctx.fillRect(buzzBarX, 120, buzzBarW * Math.min(1, saveData.buzz / BUZZ_SCOUT_THRESHOLD), 10);
+  ctx.strokeStyle = '#888'; ctx.lineWidth = 1; ctx.strokeRect(buzzBarX, 120, buzzBarW, 10);
+  ctx.font = '8px monospace';
+  ctx.fillStyle = '#aaa';
+  wrapAndDrawCentered('Built from goals, assists and events won in matches. Cross the threshold and scouts start paying attention.', canvas.width / 2, 146, 300, 11);
+
+  let totalGoals = saveData.clubGoals + saveData.clubHistory.reduce((s, c) => s + c.goals, 0);
+  let totalAssists = saveData.clubAssists + saveData.clubHistory.reduce((s, c) => s + c.assists, 0);
+
+  let y = 176;
+  ctx.textAlign = 'left';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillStyle = '#ffd23f';
+  ctx.fillText('Career Total', 10, y);
+  ctx.fillText(`${totalGoals}g  ${totalAssists}a`, 220, y);
+  y += 16;
+  ctx.strokeStyle = '#555';
+  ctx.beginPath(); ctx.moveTo(10, y); ctx.lineTo(canvas.width - 10, y); ctx.stroke();
+  y += 22;
+
+  ctx.font = 'bold 11px monospace';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('By Season', 10, y);
+  y += 18;
+  ctx.font = '9px monospace';
+  ctx.fillStyle = '#ccc';
+  ctx.fillText(`Season ${saveData.season} (current)`, 10, y);
+  ctx.fillStyle = '#8ae08a';
+  ctx.fillText(`${saveData.seasonGoals}g  ${saveData.seasonAssists}a`, 220, y);
+  y += 16;
+  for (const s of [...saveData.seasonHistory].reverse()) {
+    ctx.fillStyle = '#ccc';
+    ctx.fillText(`Season ${s.season}`, 10, y);
+    ctx.fillStyle = '#8ae08a';
+    ctx.fillText(`${s.goals}g  ${s.assists}a`, 220, y);
+    y += 16;
+  }
+  y += 10;
+
+  ctx.font = 'bold 11px monospace';
+  ctx.fillStyle = '#fff';
+  ctx.fillText('Career — by club', 10, y);
+  y += 18;
+  ctx.font = '9px monospace';
+  ctx.fillStyle = '#ccc';
+  ctx.fillText(`${saveData.club} (current)`, 10, y);
+  ctx.fillStyle = '#8ae08a';
+  ctx.fillText(`${saveData.clubGoals}g  ${saveData.clubAssists}a`, 220, y);
+  y += 16;
+  for (const c of [...saveData.clubHistory].reverse()) {
+    ctx.fillStyle = '#ccc';
+    ctx.fillText(`${c.club}`, 10, y);
+    ctx.fillStyle = '#8ae08a';
+    ctx.fillText(`${c.goals}g  ${c.assists}a`, 220, y);
+    y += 16;
+  }
+  y += 12;
+  y += 16;
+
+  drawButton(canvas.width / 2 - 90, y, 180, 32, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c');
+}
+
+const MATCH_TUTORIAL_LINES = [
+  "Matchday. Quick word on how this works.",
+  "How many chances you get, and of what type, comes down to your stats. Each event checks the relevant stat — Heading, Set Pieces, Shooting, or Passing — against this division's average. Ahead of it, more chances come your way; behind it, fewer. A tougher opponent lowers your odds across the board too.",
+  "Passing specifically also factors in your Teammates relationship — neglect that and you'll see fewer passing chances even with strong stats.",
+  "Header: a cross comes in, tap HEAD IT when the ball's in the marked zone. Roughly a third are direct shots at goal rather than a flick-on.",
+  "Free Kick: aim, then power, then curve — tap to lock each one in as the marker sweeps through the good zone.",
+  "Finishing chance: one bar, pick your spot around the keeper.",
+  "Pass: a teammate flashes up in turn, tap PASS while your target's lit. One's always marked, so timing matters.",
+  "Stamina drops with every event and with time passing — run it too low and you'll be subbed off. Check My Stats and Relations from the hub any time to see where you stand.",
+  "Every goal, assist, and event you win also builds your Buzz — check Career Stats from the hub menu to see it, plus your season and career goal/assist totals. Get enough buzz and scouts start taking notice.",
+  "Tap Tutorial on this screen whenever you want this again."
+];
+
+function renderMatch() {
+  ctx.fillStyle = '#1e2a3a';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#fff';
+  ctx.font = '13px monospace';
+  ctx.textAlign = 'center';
+  ctx.fillText('Local FC', canvas.width / 2, 90);
+
+  if (!matchState) {
+    const status = getSelectionStatus();
+    const statusLabel = status === 'starting' ? 'Starting XI'
+      : status === 'bench' ? 'On the bench (on after ~60 mins)'
+      : 'Left out entirely (stamina too low)';
+    ctx.font = '11px monospace';
+    ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 116);
+    wrapAndDrawCentered(`Selection: ${statusLabel}`, canvas.width / 2, 138, 320, 14);
+    const upcoming = currentFixture();
+    if (upcoming) {
+      ctx.fillStyle = '#e0c060';
+      ctx.fillText(`${upcoming.isPreseason ? 'Preseason friendly' : 'League'}: ${upcoming.home ? 'vs' : '@'} ${upcoming.opponent}`, canvas.width / 2, 158);
+    }
+
+    if (status === 'left_out') {
+      ctx.fillText('No involvement today — nothing to simulate.', canvas.width / 2, 176);
+      drawButton(canvas.width / 2 - 90, 220, 180, 32, 'Back to Hub', () => goToScene('HUB'));
+    } else if (saveData.matchPlayedThisWeek) {
+      ctx.fillStyle = '#e0c060';
+      wrapAndDrawCentered("You've already played this week's match.", canvas.width / 2, 190, 300, 14);
+      drawButton(canvas.width / 2 - 90, 220, 180, 32, 'Back to Hub', () => goToScene('HUB'));
+    } else {
+      drawButton(canvas.width / 2 - 90, 190, 180, 32, 'Play Match', startMatch, '#2e4d2e');
+      drawButton(canvas.width / 2 - 90, 230, 180, 30, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 10);
+    }
+    drawButton(canvas.width / 2 - 90, 400, 180, 30, 'Tutorial', () => openDialogue('agent', 'The Agent', MATCH_TUTORIAL_LINES), '#3d3d5c', 10);
+    return;
+  }
+
+  const m = matchState;
+  ctx.font = '11px monospace';
+  ctx.fillText(`${m.minutesPlayed}' — Score: Local FC ${m.homeScore} - ${m.awayScore} ${m.opponentName || 'Opposition'} (${m.isHome ? 'H' : 'A'})`, canvas.width / 2, 116);
+  ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 136);
+
+  if (m.finished) {
+    ctx.font = 'bold 15px monospace';
+    ctx.fillStyle = m.subbedOff ? '#e08a3a' : '#8ae08a';
+    ctx.fillText(m.subbedOff ? 'Subbed off — stamina ran out' : 'Full time!', canvas.width / 2, 175);
+    ctx.font = '10px monospace';
+    ctx.fillStyle = '#ccc';
+    let y = 200;
+    if (m.eventLog.length === 0) {
+      ctx.fillText('No real chances came your way this match.', canvas.width / 2, y);
+      y += 16;
+    }
+    for (const e of m.eventLog) {
+      const label = { header: 'Header', freekick: 'Free kick', finish: 'Finishing chance', pass: 'Pass' }[e.type];
+      ctx.fillStyle = e.success ? '#8ae08a' : '#e08a8a';
+      ctx.fillText(`${label}: ${e.success ? 'won it' : 'missed it'}`, canvas.width / 2, y);
+      y += 16;
+    }
+    if (m.missingTypes && m.missingTypes.length > 0) {
+      y += 8;
+      ctx.fillStyle = '#e0c060';
+      ctx.font = '9px monospace';
+      for (const t of m.missingTypes.slice(0, 1)) {
+        wrapAndDrawCentered(`No ${EVENT_STAT_LABEL[t].toLowerCase()} chances — improve ${EVENT_STAT_LABEL[t]} in training for more.`, canvas.width / 2, y, 320, 12);
+        y += 24;
+      }
+    }
+    if (typeof m.buzzGain === 'number') {
+      y += 8;
+      ctx.fillStyle = '#ffd23f';
+      ctx.font = 'bold 10px monospace';
+      ctx.fillText(`Buzz +${m.buzzGain} (now ${saveData.buzz})`, canvas.width / 2, y);
+      y += 18;
+    }
+    drawButton(canvas.width / 2 - 90, y + 16, 180, 32, 'Back to Hub', () => { matchState = null; goToScene('HUB'); }, '#3d3d5c');
+    return;
+  }
+
+  const beat = matchCurrentBeat();
+  const now = performance.now();
+  const dt = Math.min(0.05, (m.lastTick ? now - m.lastTick : 16) / 1000);
+  m.lastTick = now;
+
+  if (beat.kind === 'sim') {
+    if (beat.scoreFor || beat.scoreAgainst) {
+      ctx.fillStyle = beat.scoreFor ? '#8ae08a' : '#e08a8a';
+      ctx.font = 'bold 14px monospace';
+      ctx.textAlign = 'center';
+      ctx.fillText('GOAL!', canvas.width / 2, 230);
+      ctx.font = '11px monospace';
+    } else {
+      ctx.fillStyle = '#fff';
+      ctx.font = '11px monospace';
+    }
+    wrapAndDrawCentered(beat.text, canvas.width / 2, 260, 300, 16);
+    drawButton(canvas.width / 2 - 90, 340, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
+    return;
+  }
+
+  // interactive beats
+  if (beat.type === 'freekick') {
+    if (!m.eventSub) { matchStartFreeKick(); return; }
+    // free kick runs on its own scene; once it completes, eventSub.resolved flips true
+    const fkOutcome = matchState.eventSub.success ? `${getPlayerName()} ${pconj('scores')} from the free kick!` : `${getPlayerName()} can't convert the free kick.`;
+    wrapAndDrawCentered(fkOutcome, canvas.width / 2, 260, 300, 14);
+    drawButton(canvas.width / 2 - 90, 340, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
+    return;
+  }
+
+  if (!m.eventSub) {
+    if (beat.type === 'header') matchStartHeader();
+    else if (beat.type === 'finish') matchStartFinish();
+    else if (beat.type === 'pass') matchStartPass();
+  }
+  const s = m.eventSub;
+
+  if (beat.type === 'header') {
+    matchUpdateHeader(dt);
+    drawMatchPitch('byline', 150, 340, s.isChance ? 138 : undefined);
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(s.isChance ? `A cross whips in — ${getPlayerName()}, go for goal!` : `A cross comes in — HEAD IT, ${getPlayerName()}!`, canvas.width / 2, 220);
+
+    if (s.isChance) {
+      const goalImg = loadSprite('fk_goal', 'prop-goal-white.png');
+      if (goalImg.complete && goalImg.naturalWidth > 0) {
+        const gw = 200, gh = gw * (157 / 245);
+        ctx.drawImage(goalImg, canvas.width / 2 - gw / 2, 30, gw, gh);
+      }
+      const oppImg = loadSprite('opposition', 'character-sprite-opposition.png');
+      if (oppImg.complete) ctx.drawImage(oppImg, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, canvas.width / 2 - 32, 140, 64, 64);
+    } else {
+      const teammateImg = charSheet('mate1');
+      const oppImg = charSheet('opp1');
+      if (teammateImg.complete) ctx.drawImage(teammateImg, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, MATCH_TEAMMATE_SPOT.x - 32, MATCH_TEAMMATE_SPOT.y - 40, 64, 64);
+      if (oppImg.complete) ctx.drawImage(oppImg, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, MATCH_OPPOSITION_SPOT.x - 32, MATCH_OPPOSITION_SPOT.y - 40, 64, 64);
+    }
+
+    if (!s.resolved) {
+      ctx.strokeStyle = '#ffd23f';
+      ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(canvas.width / 2, s.sweetLo + (s.sweetHi - s.sweetLo) / 2, (s.sweetHi - s.sweetLo) / 2, 0, Math.PI * 2); ctx.stroke();
+    }
+    const ballPos = matchHeaderBallPos(s);
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(ballPos.x, ballPos.y, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.stroke();
+
+    if (!s.resolved) {
+      drawButton(canvas.width / 2 - 100, 414, 200, 50, 'HEAD IT!', () => {}, '#3d5c3d', 13);
+    } else {
+      ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a';
+      ctx.font = 'bold 13px monospace';
+      ctx.fillText(s.text, canvas.width / 2, 420);
+      drawButton(canvas.width / 2 - 90, 450, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
+    }
+  } else if (beat.type === 'finish') {
+    matchUpdateFinish(dt);
+    const gw = 200, gh = gw * (157 / 245);
+    const goalX = canvas.width / 2 - gw / 2, goalY = 190;
+    drawMatchPitch('byline', 150, 340, goalY + gh - 20);
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#fff';
+    const cleanThroughText = saveData.playerName ? `${getPlayerName()} is clean through — pick your spot!` : "You're clean through — pick your spot!";
+    ctx.fillText(cleanThroughText, canvas.width / 2, 172);
+
+    // goal, with a keeper (opposition sprite, placeholder until a dedicated one exists)
+    const goalImg = loadSprite('fk_goal', 'prop-goal-white.png');
+    if (goalImg.complete && goalImg.naturalWidth > 0) ctx.drawImage(goalImg, goalX, goalY, gw, gh);
+    const keeperIm = chFrame('keeper', 'down', 0);
+    if (keeperIm) ctx.drawImage(keeperIm, canvas.width / 2 - 48, goalY + gh - 96 + 6, 96, 96);
+
+    // bar sits right under the goal, and is exactly as wide as the goal itself so the
+    // green bands visually line up with the space either side of the keeper, and the
+    // dead zones at each end line up with being wide of the posts
+    const barX = goalX, barY = goalY + gh + 14, barW = gw, barH = 20;
+    ctx.fillStyle = '#111'; ctx.fillRect(barX, barY, barW, barH);
+    ctx.fillStyle = 'rgba(120,220,120,0.55)';
+    ctx.fillRect(barX + barW * s.zoneLo, barY, barW * (s.zoneHi - s.zoneLo), barH);
+    ctx.fillRect(barX + barW * s.zoneLo2, barY, barW * (s.zoneHi2 - s.zoneLo2), barH);
+    ctx.fillStyle = 'rgba(200,80,80,0.55)'; // keeper's actual coverage
+    ctx.fillRect(barX + barW * s.zoneHi, barY, barW * (s.zoneLo2 - s.zoneHi), barH);
+    ctx.strokeStyle = '#aaa'; ctx.lineWidth = 2; ctx.strokeRect(barX, barY, barW, barH);
+    ctx.fillStyle = '#ffd23f';
+    ctx.fillRect(barX + barW * s.meterT - 3, barY - 5, 6, barH + 10);
+
+    // the ball itself, travelling from the shooter to wherever the shot actually ends up
+    const ballStart = { x: canvas.width / 2, y: 400 };
+    let ballTarget;
+    if (s.success) {
+      ballTarget = { x: barX + barW * s.meterT, y: goalY + gh * 0.55 }; // into the net
+    } else if (s.meterT > s.zoneHi && s.meterT < s.zoneLo2) {
+      ballTarget = { x: canvas.width / 2, y: goalY + gh - 60 }; // straight at the keeper
+    } else {
+      const wide = s.meterT <= s.zoneLo ? goalX - 24 : goalX + gw + 24;
+      ballTarget = { x: wide, y: goalY + gh * 0.5 }; // wide of the post
+    }
+    const bt = s.resolved ? s.travelT : 0;
+    const ballPos = { x: ballStart.x + (ballTarget.x - ballStart.x) * bt, y: ballStart.y + (ballTarget.y - ballStart.y) * bt };
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(ballPos.x, ballPos.y, 8, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.stroke();
+
+    if (!s.resolved) {
+      drawButton(canvas.width / 2 - 100, 360, 200, 50, 'SHOOT!', () => {}, '#3d5c3d', 13);
+    } else {
+      ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a';
+      ctx.font = 'bold 13px monospace';
+      const missText = (s.meterT > s.zoneHi && s.meterT < s.zoneLo2) ? 'Saved by the keeper' : 'Wide of the post!';
+      ctx.fillText(s.success ? 'GOAL!' : missText, canvas.width / 2, 366);
+      drawButton(canvas.width / 2 - 90, 390, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
+    }
+  } else if (beat.type === 'pass') {
+    matchUpdatePass(dt);
+    drawMatchPitch(s.pitchVariant, 150, 340);
+    ctx.font = '12px monospace';
+    ctx.fillStyle = '#fff';
+    ctx.fillText(s.phase === 'intro' ? (saveData.playerName ? `${getPlayerName()} is on the ball in midfield...` : "You're on the ball in midfield...") : "Tap PASS when your target's lit up!", canvas.width / 2, 172);
+
+    const oppImg = charSheet('opp1');
+    const roleColor = { marked: '#c66', attacking: '#ffd23f', defensive: '#6a8ac6' };
+
+    // opposition marker, positioned to look like they're covering the marked route
+    if (oppImg.complete && oppImg.naturalWidth > 0) {
+      ctx.drawImage(oppImg, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, s.oppositionPos.x - 32, s.oppositionPos.y - 40, 64, 64);
+    }
+
+    // you, in possession, anchored centre
+    if (playerSprite.complete && playerSprite.naturalWidth > 0) {
+      ctx.drawImage(playerSprite, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, canvas.width / 2 - 32, 290, 64, 64);
+    }
+
+    s.positions.forEach((pos, i) => {
+      const lit = s.phase === 'active' && !s.resolved && s.stepIndex === i;
+      if (lit) {
+        ctx.strokeStyle = '#ffd23f';
+        ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(pos.x, pos.y, 30, 0, Math.PI * 2); ctx.stroke();
+      }
+      if (s.resolved) {
+        ctx.fillStyle = roleColor[s.roles[i]];
+        ctx.globalAlpha = 0.5;
+        ctx.beginPath(); ctx.arc(pos.x, pos.y, 26, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1;
+      }
+      const teammateImg = charSheet(i % 2 ? 'mate2' : 'mate1');
+      if (teammateImg.complete && teammateImg.naturalWidth > 0) {
+        ctx.drawImage(teammateImg, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, pos.x - 32, pos.y - 40, 64, 64);
+      }
+    });
+
+    // the ball — travels from you to wherever it actually ended up: the picked
+    // teammate on a good pass, or hijacked by the opposition if marked/timed out
+    const passBallStart = { x: canvas.width / 2, y: 300 };
+    let passBallTarget = passBallStart;
+    if (s.resolved) {
+      passBallTarget = (s.role === 'marked') ? s.oppositionPos
+        : (s.role === 'timeout') ? passBallStart
+        : s.positions[s.pickedIndex];
+    }
+    const pbt = s.resolved ? s.travelT : 0;
+    const ballX = passBallStart.x + (passBallTarget.x - passBallStart.x) * pbt;
+    const ballY = passBallStart.y + (passBallTarget.y - passBallStart.y) * pbt;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath(); ctx.arc(ballX, ballY, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.stroke();
+
+    if (!s.resolved) {
+      if (s.phase === 'active') drawButton(canvas.width / 2 - 100, 334, 200, 50, 'PASS!', () => {}, '#3d5c3d', 14);
+    } else {
+      ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a';
+      ctx.font = 'bold 12px monospace';
+      wrapAndDrawCentered(s.text, canvas.width / 2, 390, 300, 15);
+      drawButton(canvas.width / 2 - 90, 420, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
+    }
+  }
+}
+
+const STATUS_BAR_H = 62;
+function renderStatusBar() {
+  ctx.fillStyle = 'rgba(0,0,0,0.8)';
+  ctx.fillRect(0, 0, canvas.width, STATUS_BAR_H);
+
+  const dayName = DAYS[saveData.dayIndex];
+  const dayType = getDayType(saveData.dayIndex);
+  const typeLabel = dayType === 'training' ? 'Training Day' : dayType === 'match' ? 'Match Day' : 'Hub Day';
+
+  ctx.fillStyle = '#fff';
+  ctx.font = '11px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  let label = `Wk ${saveData.week} • ${dayName} (${typeLabel})`;
+  if (dayType === 'hub') label += ` • ${saveData.hoursUsedToday}/8h`;
+  ctx.fillText(label, 8, 18);
+
+  const dayDone = dayType === 'hub' && saveData.hoursUsedToday >= 8;
+  drawButton(canvas.width - 96, 6, 90, 24, dayDone ? 'Next Day ▶' : 'Skip Day ▶', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 10);
+
+  ctx.fillStyle = '#ccc';
+  ctx.font = '10px monospace';
+  ctx.textAlign = 'left';
+  ctx.fillText(`Stamina: ${saveData.stamina}/100`, 8, 48);
+
+  const barX = 108, barY = 43, barW = canvas.width - barX - 12, barH = 10;
+  ctx.fillStyle = '#333';
+  ctx.fillRect(barX, barY, barW, barH);
+  const pct = saveData.stamina / 100;
+  ctx.fillStyle = pct > 0.6 ? '#3ea23e' : pct > 0.3 ? '#c9a227' : '#c23838';
+  ctx.fillRect(barX, barY, barW * pct, barH);
+  ctx.strokeStyle = '#888';
+  ctx.strokeRect(barX, barY, barW, barH);
+}
+
+let pendingConfirm = null;
+function requestNextDay() {
+  const dayType = getDayType(saveData.dayIndex);
+  if (dayType === 'hub' && saveData.hoursUsedToday < 8) {
+    pendingConfirm = 'skipDay';
+  } else {
+    nextDay();
+  }
+}
+
+function renderAgentSkipConfirm() {
+  ctx.fillStyle = 'rgba(0,0,0,0.7)';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const bx = 30, by = 240, bw = 300, bh = 160;
+  ctx.fillStyle = '#2a2a44';
+  ctx.fillRect(bx, by, bw, bh);
+  ctx.strokeStyle = '#8888cc';
+  ctx.strokeRect(bx, by, bw, bh);
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd766';
+  ctx.font = 'bold 12px monospace';
+  ctx.fillText('THE AGENT', canvas.width / 2, by + 22);
+
+  const hoursLeft = 8 - saveData.hoursUsedToday;
+  ctx.fillStyle = '#fff';
+  ctx.font = '10px monospace';
+  ctx.fillText(`You've still got ${hoursLeft}h free today.`, canvas.width / 2, by + 48);
+  ctx.fillText('Sure you want to call it?', canvas.width / 2, by + 64);
+
+  drawButton(bx + 20, by + 90, bw - 40, 30, 'Skip Anyway', () => { pendingConfirm = null; nextDay(); }, '#775f1a');
+  drawButton(bx + 20, by + 124, bw - 40, 26, 'Keep Going', () => { pendingConfirm = null; }, '#2e4d2e');
+}
+
+let lastFrameTime = performance.now();
+let fps = 0;
+let showSaveDump = false;
+let debugPanelOpen = false;
+
+function renderDebugOverlay() {
+  const now = performance.now();
+  fps = Math.round(1000 / (now - lastFrameTime));
+  lastFrameTime = now;
+
+  // small readout, top-left, tucked between the status bar and the zones
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(0, canvas.height - 12, 190, 12);
+  ctx.fillStyle = '#0f0';
+  ctx.font = '8px monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`FPS:${fps} ${currentScene} Stam:${saveData.stamina} Buzz:${saveData.buzz}`, 4, canvas.height - 6);
+
+  // single toggle, top-right — everything else lives behind it
+  drawButton(canvas.width - 50, STATUS_BAR_H + 10, 44, 22, debugPanelOpen ? 'Close' : 'TEST',
+    () => { debugPanelOpen = !debugPanelOpen; }, debugPanelOpen ? '#733' : '#555', 9);
+
+  if (!debugPanelOpen) return;
+
+  const bw = 100, gap = 6;
+  const panelW = bw * 3 + gap * 2 + 8;
+  const panelX = canvas.width - panelW - 4;
+  const panelY = STATUS_BAR_H + 36;
+  ctx.fillStyle = 'rgba(0,0,0,0.88)';
+  ctx.fillRect(panelX, panelY, panelW, 80);
+  ctx.strokeStyle = '#888';
+  ctx.strokeRect(panelX, panelY, panelW, 80);
+
+  drawButton(panelX + 4, panelY + 4, bw, 32, 'Hub', () => goToScene('HUB'), '#553', 9);
+  drawButton(panelX + 4 + bw + gap, panelY + 4, bw, 32, 'Training', () => goToScene('TRAINING'), '#553', 9);
+  drawButton(panelX + 4 + (bw + gap) * 2, panelY + 4, bw, 32, 'Match', () => goToScene('MATCH'), '#553', 9);
+
+  drawButton(panelX + 4, panelY + 42, bw, 32, 'Randomize', () => {
+    for (const k in saveData.sportingStats) saveData.sportingStats[k] = Math.floor(Math.random() * 20);
+    saveData.buzz = Math.floor(Math.random() * 100);
+    saveGame();
+  }, '#535', 9);
+  drawButton(panelX + 4 + bw + gap, panelY + 42, bw, 32, 'Reset Save', () => resetSave(), '#733', 9);
+  drawButton(panelX + 4 + (bw + gap) * 2, panelY + 42, bw, 32, showSaveDump ? 'Hide Save' : 'Show Save', () => {
+    showSaveDump = !showSaveDump;
+  }, '#355', 9);
+}
+
+function renderSaveDump() {
+  ctx.fillStyle = 'rgba(0,0,0,0.9)';
+  ctx.fillRect(0, 145, canvas.width, canvas.height - 340);
+  ctx.fillStyle = '#0f0';
+  ctx.font = '9px monospace';
+  ctx.textAlign = 'left';
+  const lines = JSON.stringify(saveData, null, 1).split('\n');
+  lines.slice(0, 28).forEach((line, i) => {
+    ctx.fillText(line, 8, 160 + i * 10);
+  });
+}
+
+function render() {
+  artTick();
+  buttons = [];
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+  switch (currentScene) {
+    case 'TITLE': renderTitle(); break;
+    case 'HUB': renderHub(); break;
+    case 'TRAINING': renderTraining(); break;
+    case 'MATCH': renderMatch(); break;
+    case 'FREEKICK': renderFreeKick(); break;
+    case 'STATS': renderStats(); break;
+    case 'CAREER': renderCareerStats(); break;
+    case 'LEAGUE': renderLeague(); break;
+  }
+
+  if (currentScene !== 'TITLE') renderStatusBar();
+
+  if (DEBUG_MODE) {
+    renderDebugOverlay();
+    if (showSaveDump) renderSaveDump();
+  }
+
+  if (pendingConfirm === 'skipDay') {
+    buttons = [];
+    renderAgentSkipConfirm();
+  } else if (dialogue) {
+    buttons = [];
+    renderDialogueBox();
+  }
+
+  requestAnimationFrame(render);
+}
+
+loadGame();
+render();
+</script>
+</body>
+</html>
