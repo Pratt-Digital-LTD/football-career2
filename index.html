@@ -129,7 +129,7 @@ function defaultSave() {
     relationshipStats: {
       teammates: 0, manager: 0, fans: 0, kit: 0
     },
-    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0,
+    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null,
     perks: [],
     money: 100, sponsors: [], sponsorStrikes: {}, sponsorCooldown: {}, homeTier: 0, carTier: 0, moneyLog: [],
     buzz: 0,
@@ -514,11 +514,45 @@ function advanceTime(hours) {
   saveGame();
 }
 
+function updateMissing() {
+  const abs = saveData.week * 7 + saveData.dayIndex, rel = saveData.relationshipStats;
+  saveData.lastMet = saveData.lastMet || {}; saveData.relSnap = saveData.relSnap || {};
+  const keys = ['manager', 'teammates', 'fans', 'kit'];
+  for (const k of keys) {
+    const v = rel[k] || 0;
+    if (saveData.lastMet[k] === undefined || v > (saveData.relSnap[k] ?? v)) saveData.lastMet[k] = abs;
+    saveData.relSnap[k] = v;
+  }
+  if (!saveData.introDone || saveData.missPending) return;
+  const who = { manager: 'manager', teammates: 'teammate', fans: 'fan', kit: 'kitman' };
+  const must = { manager: 'manager', teammates: 'teammate', fans: 'fan', kit: 'kitman' };
+  for (const k of keys) {
+    if (!saveData.introSteps[must[k]] || (rel[k] || 0) < 4) continue;
+    if (abs - saveData.lastMet[k] >= 7) {
+      const lost = Math.min(rel[k], k === 'kit' ? 1 : (rel[k] >= 20 ? 3 : 2));
+      rel[k] -= lost; saveData.relSnap[k] = rel[k]; saveData.lastMet[k] = abs - 2;
+      saveData.missPending = { npc: who[k], track: k, lost }; return;
+    }
+  }
+}
+const MISS_LINES = {
+  manager: ["Oi. I've not seen you in the office for a week. Don't forget who picks the team."],
+  teammate: ["Where've you been? The lads are asking if you've quit. Come and see us."],
+  fan: ["Hey, don't forget about us! The supporters haven't seen you in ages."],
+  kitman: ["Oi, new lad. My kit room's got cobwebs because you never visit. Don't forget me."]
+};
+function openMissing() {
+  const m = saveData.missPending; saveData.missPending = null; saveGame();
+  const name = { manager: 'The Manager', teammate: 'Deano', fan: 'Sheila', kitman: 'Baz' }[m.npc];
+  const lines = MISS_LINES[m.npc].concat([`${TRACK_NAME[m.track] || m.track} relationship dropped by ${m.lost}.`]);
+  openDialogue(m.npc, name, lines);
+}
 function nextDay() {
   saveData.dayIndex = (saveData.dayIndex + 1) % 7;
   let payLines = null;
   if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; payLines = weeklyEconomy(); }
   saveData.hoursUsedToday = 0;
+  updateMissing();
   // sleeping restores some stamina; a higher Stamina stat recovers faster
   saveData.stamina = Math.min(100, saveData.stamina + Math.round((12 + effStat('stamina') * 0.2) * (1 + (restMult() - 1) * 2)));
   saveGame();
@@ -598,7 +632,7 @@ const ART = {
   office: artImg('art/props/office.png'), training: artImg('art/props/training.png'),
   fanzone: artImg('art/props/fanzone.png'), kitroom: artImg('art/props/kitroom.png'),
   tree: artImg('art/props/tree.png'), fence: artImg('art/props/fence.png'),
-  bench: artImg('art/props/bench.png'), lamp: artImg('art/props/lamp.png'),
+  bench: artImg('art/props/bench.png'), noticeboard: artImg('prop-noticeboard.png'), lamp: artImg('art/props/lamp.png'),
   stadium: artImg('art/bg-stadium.png'),
   int_manager: artImg('art/interiors/manager.png'), int_teammate: artImg('art/interiors/teammate.png'),
   int_fan: artImg('art/interiors/fan.png'), int_kitman: artImg('art/interiors/kitman.png')
@@ -1078,6 +1112,7 @@ function openTaskDialogue(npcId, npcName, track) {
 
 function talkTo(id) {
   if (dialogue) return;
+  { const tk = { manager: 'manager', teammate: 'teammates', fan: 'fans', kitman: 'kit' }[id]; if (tk) { saveData.lastMet = saveData.lastMet || {}; saveData.lastMet[tk] = saveData.week * 7 + saveData.dayIndex; } }
   if (questOnTalk(id)) return;
 
   if (id === 'manager') {
@@ -1631,19 +1666,14 @@ function openEncounter() {
 let boardOpen = false;
 const BOARD_POS = { area: 1, x: 50, base: 412 };
 function drawBoardProp(cx, base, fresh) {
-  const w = 66, h = 52, x = cx - w / 2, y = base - h - 16;
-  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x + 4, base - 3, w - 6, 4);
-  ctx.fillStyle = '#4a3220'; ctx.fillRect(x + 8, base - 18, 6, 18); ctx.fillRect(x + w - 14, base - 18, 6, 18);
-  ctx.fillStyle = '#2b1d12'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
-  ctx.fillStyle = '#7a5530'; ctx.fillRect(x, y, w, h);
-  ctx.fillStyle = '#c8a56a'; ctx.fillRect(x + 4, y + 4, w - 8, h - 8);
-  const notes = [[8, 8, 18, 16, '#f4f0e0'], [30, 7, 14, 14, '#ffe27a'], [46, 9, 12, 18, '#f4f0e0'], [10, 28, 16, 14, '#9fd6ff'], [30, 26, 20, 16, '#f4f0e0']];
-  for (const [nx, ny, nw, nh, col] of notes) { ctx.fillStyle = col; ctx.fillRect(x + nx, y + ny, nw, nh); ctx.fillStyle = '#c0392b'; ctx.fillRect(x + nx + nw / 2 - 1, y + ny + 1, 3, 3); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x + nx + 3, y + ny + 7, nw - 6, 1); ctx.fillRect(x + nx + 3, y + ny + 10, nw - 8, 1); }
+  const im = ART.noticeboard, sc = 1.5, w = Math.round(64 * sc), h = Math.round(64 * sc);
+  const x = Math.round(cx - w / 2), y = Math.round(base - h + 2);
+  if (imgOk(im)) ctx.drawImage(im, x, y, w, h);
   if (fresh) {
     const bob = Math.sin(performance.now() / 260) * 2;
-    ctx.fillStyle = '#F49600'; ctx.beginPath(); ctx.arc(x + w - 2, y - 6 + bob, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#F49600'; ctx.beginPath(); ctx.arc(x + w - 8, y + 2 + bob, 9, 0, Math.PI * 2); ctx.fill();
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', x + w - 2, y - 5 + bob);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', x + w - 8, y + 3 + bob);
   }
 }
 function boardFresh() { return !saveData.quest && (saveData.boardJobs || []).some(j => !j.taken); }
@@ -1924,7 +1954,8 @@ function renderHub() {
     if (!dialogue) renderBottomBar();
     return;
   }
-  if (!dialogue && !boardOpen && !pendingConfirm && saveData.encounterPending && introStage() === 'done') openEncounter();
+  if (!dialogue && !boardOpen && !pendingConfirm && saveData.missPending && introStage() === 'done') openMissing();
+  else if (!dialogue && !boardOpen && !pendingConfirm && saveData.encounterPending && introStage() === 'done') openEncounter();
 
   // ---- ground: textured grass, then paths ----
   for (let ty = 0; ty < Math.ceil(canvas.height / 32); ty++) for (let tx = 0; tx < Math.ceil(canvas.width / 32); tx++) {
@@ -2035,7 +2066,7 @@ function renderHub() {
       }
     }
     if (hubArea === BOARD_POS.area && Math.hypot(player.x - BOARD_POS.x, player.y - BOARD_POS.base) < 90) {
-      drawButton(BOARD_POS.x - 50, BOARD_POS.base + 8, 110, 28, 'Read board', () => { ensureQuestWeek(); boardOpen = true; }, '#5a3d22', 13);
+      drawButton(BOARD_POS.x - 45, BOARD_POS.base - 128, 100, 26, 'Read board', () => { ensureQuestWeek(); boardOpen = true; }, '#5a3d22', 13);
     }
     renderBottomBar();
   }
@@ -5238,10 +5269,10 @@ function render() {
   if (currentScene !== 'TITLE') renderStatusBar();
   if (saveData && saveData.perkToast && Date.now() < saveData.perkToast.until) {
     ctx.fillStyle = 'rgba(107,79,29,0.95)';
-    ctx.fillRect(20, 76, canvas.width - 40, 34);
-    ctx.strokeStyle = '#ffd766'; ctx.strokeRect(20, 76, canvas.width - 40, 34);
+    ctx.fillRect(20, 12, canvas.width - 40, 36);
+    ctx.strokeStyle = '#ffd766'; ctx.strokeRect(20, 12, canvas.width - 40, 36);
     ctx.fillStyle = '#ffd766'; ctx.font = 'bold 14px monospace'; ctx.textAlign = 'center';
-    ctx.fillText(saveData.perkToast.text, canvas.width / 2, 98);
+    ctx.textBaseline = 'middle'; ctx.fillText(saveData.perkToast.text, canvas.width / 2, 31);
   }
 
   if (DEBUG_MODE) {
