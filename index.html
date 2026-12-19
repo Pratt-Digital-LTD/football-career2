@@ -2038,6 +2038,7 @@ function matchInActionZone(x, y) {
   if (beat.type === 'header' && x >= cx - 100 && x <= cx + 100 && y >= 414 && y <= 464) return 'header';
   if (beat.type === 'finish' && x >= cx - 100 && x <= cx + 100 && y >= 360 && y <= 410) return 'finish';
   if (beat.type === 'pass' && x >= cx - 100 && x <= cx + 100 && y >= 334 && y <= 384) return 'pass';
+  if ((beat.type === 'tackle' || beat.type === 'intercept') && x >= cx - 100 && x <= cx + 100 && y >= 434 && y <= 484) return 'defend';
   return null;
 }
 function matchPointerHandler(e) {
@@ -2053,6 +2054,7 @@ function matchPointerHandler(e) {
       if (zone === 'header') matchHeadTap();
       else if (zone === 'finish') matchFinishTap();
       else if (zone === 'pass') matchPickTeammate();
+      else if (zone === 'defend') matchDefendTap();
       break;
     }
   }
@@ -2779,8 +2781,8 @@ function opponentDifficultyForMatch() {
   }
   return leagueBaseline() + (Math.random() * 30 - 15);
 }
-const EVENT_STAT_MAP = { header: 'heading', freekick: 'setPieces', finish: 'shooting', pass: 'passing' };
-const EVENT_STAT_LABEL = { header: 'Heading', freekick: 'Set Pieces', finish: 'Shooting', pass: 'Passing' };
+const EVENT_STAT_MAP = { header: 'heading', freekick: 'setPieces', finish: 'shooting', pass: 'passing', tackle: 'strength', intercept: 'vision' };
+const EVENT_STAT_LABEL = { header: 'Heading', freekick: 'Set Pieces', finish: 'Shooting', pass: 'Passing', tackle: 'Strength', intercept: 'Vision' };
 
 // chance (0-100) that this event type occurs at all this match: your relevant
 // stat vs the league baseline raises it, a tougher opponent suppresses it,
@@ -2810,14 +2812,17 @@ const MATCH_MIN_BEATS = 10; // total non-bookend beats, regardless of how many i
 
 function buildMatchBeats() {
   const opponentDiff = opponentDifficultyForMatch();
-  const allTypes = ['header', 'freekick', 'finish', 'pass'];
+  const allTypes = ['header', 'freekick', 'finish', 'pass', 'tackle', 'intercept'];
   const events = allTypes.filter(type => Math.random() * 100 < eventChance(type, opponentDiff));
   const missingTypes = allTypes.filter(t => !events.includes(t));
   // every match gets at least 3 chances, and a decent shot at a 4th or 5th (repeats allowed)
   const byChance = allTypes.slice().sort((a, b) => eventChance(b, opponentDiff) - eventChance(a, opponentDiff));
   for (const t of byChance) if (events.length < 3 && !events.includes(t)) events.push(t);
   while (events.length < 3) events.push(byChance[0]);
-  while (events.length < 5 && Math.random() < 0.4) events.push(allTypes[Math.floor(Math.random() * allTypes.length)]);
+  // better stats earn more chances: up to 8 for a player well above the league
+  const avgEdge = allTypes.reduce((a, t) => a + effStat(EVENT_STAT_MAP[t]) - leagueBaseline(), 0) / allTypes.length;
+  const extraP = Math.max(0.3, Math.min(0.75, 0.4 + avgEdge * 0.012));
+  while (events.length < 8 && Math.random() < extraP) events.push(allTypes[Math.floor(Math.random() * allTypes.length)]);
   for (let i = events.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [events[i], events[j]] = [events[j], events[i]];
@@ -2828,7 +2833,8 @@ function buildMatchBeats() {
   const strengthEdge = leagueBaseline() - opponentDiff;
 
   const slots = events.map(ev => ({ kind: 'event', type: ev }));
-  while (slots.length < MATCH_MIN_BEATS) {
+  const wantBeats = Math.max(MATCH_MIN_BEATS, events.length + 3);
+  while (slots.length < wantBeats) {
     const roll = Math.random();
     if (roll < 0.14 + strengthEdge * 0.003) {
       slots.push({ kind: 'sim', text: TEAMMATE_GOAL_TEXTS[Math.floor(Math.random() * TEAMMATE_GOAL_TEXTS.length)], scoreFor: 1 });
@@ -2915,7 +2921,7 @@ function matchLogEvent(type, success) {
   matchState.eventLog.push({ type, success });
   if (success && (type === 'finish' || type === 'freekick')) { matchState.homeScore++; recordGoal(); }
   // performance-based relationship nudges — small, matches the "play well/badly" idea directly
-  const track = type === 'pass' ? 'teammates' : type === 'header' ? 'manager' : null;
+  const track = (type === 'pass' || type === 'intercept') ? 'teammates' : (type === 'header' || type === 'tackle') ? 'manager' : null;
   if (track) saveData.relationshipStats[track] = Math.max(0, saveData.relationshipStats[track] + (success ? 1 : -1));
 }
 
@@ -3017,6 +3023,40 @@ function matchHeaderBallPos(s) {
 // this stays as the simpler single-meter version for now.
 // zones left-to-right: wide (miss) | green (score) | keeper (miss) | green (score) | wide (miss)
 const FINISH_WIDE = 0.17, FINISH_GREEN = 0.08; // keeper covers the remaining middle band
+const DEFEND_INFO = {
+  tackle:    { stat: 'strength', sweep: 0.95, width: 0.15, btn: 'TACKLE!', intro: 'A striker runs at you. Tap TACKLE as he hits the green!',
+               win: ['Crunching tackle! You win it cleanly.', 'Perfect timing, the ball is yours.'], lose: ['Mistimed, he skips past you.', 'Too late, he rides the challenge.'] },
+  intercept: { stat: 'vision', sweep: 0.75, width: 0.13, btn: 'INTERCEPT!', intro: 'They look to slide a ball through. Read it and tap INTERCEPT!',
+               win: ['You read it perfectly and cut it out.', 'Intercepted! Great awareness.'], lose: ['You stepped in too early, the pass gets through.', 'Beaten by the pass.'] }
+};
+function matchStartDefend(kind) {
+  const info = DEFEND_INFO[kind];
+  const w = Math.max(0.07, Math.min(0.26, info.width * statScale(info.stat)));
+  const lo = 0.3 + Math.random() * (0.7 - 0.3 - w);
+  matchState.eventSub = { kind, meterT: 0, meterDir: 1, zoneLo: lo, zoneHi: lo + w, resolved: false, travelT: 0 };
+}
+function matchUpdateDefend(dt) {
+  const s = matchState.eventSub, info = DEFEND_INFO[s.kind];
+  if (!s.resolved) {
+    s.meterT += (dt / info.sweep) * s.meterDir;
+    if (s.meterT >= 1) { s.meterT = 1; s.meterDir = -1; }
+    if (s.meterT <= 0) { s.meterT = 0; s.meterDir = 1; }
+  } else if (s.travelT < 1) s.travelT = Math.min(1, s.travelT + dt / 0.4);
+}
+function matchDefendTap() {
+  const s = matchState.eventSub;
+  if (!s || s.resolved) return;
+  const info = DEFEND_INFO[s.kind];
+  s.resolved = true; s.travelT = 0;
+  s.success = s.meterT > s.zoneLo && s.meterT < s.zoneHi;
+  s.text = info[s.success ? 'win' : 'lose'][Math.floor(Math.random() * 2)];
+  if (!s.success && Math.random() < 0.4) {
+    s.text += ' They score!';
+    matchState.awayScore++;
+  }
+  matchLogEvent(s.kind, s.success);
+}
+
 function matchStartFinish() {
   const g = Math.max(0.05, Math.min(0.15, FINISH_GREEN * statScale('shooting')));
   matchState.eventSub = {
@@ -3891,7 +3931,7 @@ function renderMatch() {
       y += 16;
     }
     for (const e of m.eventLog) {
-      const label = { header: 'Header', freekick: 'Free kick', finish: 'Finishing chance', pass: 'Pass' }[e.type];
+      const label = { header: 'Header', freekick: 'Free kick', finish: 'Finishing chance', pass: 'Pass', tackle: 'Tackle', intercept: 'Interception' }[e.type];
       ctx.fillStyle = e.success ? '#8ae08a' : '#e08a8a';
       ctx.fillText(`${label}: ${e.success ? 'won it' : 'missed it'}`, canvas.width / 2, y);
       y += 16;
@@ -3981,6 +4021,7 @@ function renderMatch() {
     if (beat.type === 'header') matchStartHeader();
     else if (beat.type === 'finish') matchStartFinish();
     else if (beat.type === 'pass') matchStartPass();
+    else if (beat.type === 'tackle' || beat.type === 'intercept') matchStartDefend(beat.type);
   }
   const s = m.eventSub;
   drawPerkButton(beat.type);
@@ -4086,6 +4127,34 @@ function renderMatch() {
       const missText = (s.meterT > s.zoneHi && s.meterT < s.zoneLo2) ? 'Saved by the keeper' : 'Wide of the post!';
       ctx.fillText(s.success ? 'GOAL!' : missText, canvas.width / 2, 366);
       drawButton(canvas.width / 2 - 90, 390, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
+    }
+  } else if (beat.type === 'tackle' || beat.type === 'intercept') {
+    matchUpdateDefend(dt);
+    const info = DEFEND_INFO[beat.type], cx = canvas.width / 2;
+    drawMatchPitch('circle', 150, 330);
+    ctx.font = '12px monospace'; ctx.fillStyle = '#fff'; ctx.textAlign = 'center';
+    if (!s.resolved) wrapAndDrawCentered(info.intro, cx, 506, 320, 15);
+    // bar
+    const bx0 = 30, bw = 300, by0 = 404;
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(bx0, by0, bw, 20);
+    ctx.fillStyle = '#4fbf5f'; ctx.fillRect(bx0 + s.zoneLo * bw, by0, (s.zoneHi - s.zoneLo) * bw, 20);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(bx0, by0, bw, 20);
+    ctx.fillStyle = '#ffd23f'; ctx.fillRect(bx0 + s.meterT * bw - 2, by0 - 4, 4, 28);
+    // actors: you hold the green zone, the opponent runs along the bar
+    const zx = bx0 + (s.zoneLo + s.zoneHi) / 2 * bw;
+    const oppX = bx0 + s.meterT * bw;
+    const oppImg = charSheet('opp1');
+    if (playerSprite.complete && playerSprite.naturalWidth > 0) ctx.drawImage(playerSprite, 0, WALK_ROW.up * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, zx - 32, 308, 64, 64);
+    if (oppImg.complete && oppImg.naturalWidth > 0) ctx.drawImage(oppImg, 0, WALK_ROW.down * PLAYER_CELL, PLAYER_CELL, PLAYER_CELL, oppX - 32, 238, 64, 64);
+    let ballX = oppX + 14, ballY = 296;
+    if (s.resolved && s.success) { ballX = oppX + (zx - oppX) * s.travelT; ballY = 296 + 40 * s.travelT; }
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ballX, ballY, 7, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.stroke();
+    if (!s.resolved) drawButton(cx - 100, 434, 200, 50, info.btn, () => {}, '#3d5c3d', 14);
+    else {
+      ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a'; ctx.font = 'bold 12px monospace';
+      wrapAndDrawCentered(s.text, cx, 506, 320, 15);
+      drawButton(cx - 90, 540, 180, 40, 'Continue', matchAdvanceBeat, '#2e3a5c');
     }
   } else if (beat.type === 'pass') {
     matchUpdatePass(dt);
