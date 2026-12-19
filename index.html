@@ -761,6 +761,18 @@ function checkPathTransition() {
   }
 }
 
+const PROP_BBOX = { tree: [10, 14, 37, 49], lamp: [9, 5, 23, 58], bench: [8, 7, 39, 27] };
+const PROP_SCALE = { tree: 2.4, lamp: 1.9, bench: 1.7 };
+// [kind, centre x, base y] so scale changes never move where a prop stands
+const HUB_DECOR = [
+  [['tree', 300, 152], ['tree', 196, 212], ['bench', 248, 245], ['lamp', 252, 168], ['lamp', 338, 168], ['tree', 36, 420], ['bench', 54, 468], ['tree', 36, 592], ['tree', 330, 596]],
+  [['tree', 300, 152], ['tree', 190, 222], ['bench', 246, 250], ['lamp', 250, 172], ['lamp', 338, 172], ['tree', 36, 428], ['bench', 56, 470], ['tree', 36, 592], ['tree', 330, 596]]
+];
+let hubBlockRects = [];
+function hubBlocked(x, y) {
+  for (const r of hubBlockRects) if (x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1) return true;
+  return false;
+}
 let player = { x: 180, y: 440, tx: 180, ty: 440, speed: 160, animFrame: 0, animTimer: 0, facing: 'down' };
 let lastMoveTick = performance.now();
 
@@ -778,8 +790,11 @@ function updatePlayer() {
   const dist = Math.hypot(dx, dy);
   if (dist > 2) {
     const step = Math.min(dist, player.speed * dt);
-    player.x += (dx / dist) * step;
-    player.y += (dy / dist) * step;
+    const nx = player.x + (dx / dist) * step, ny = player.y + (dy / dist) * step;
+    if (!hubBlocked(nx, ny)) { player.x = nx; player.y = ny; }
+    else if (!hubBlocked(nx, player.y)) player.x = nx;
+    else if (!hubBlocked(player.x, ny)) player.y = ny;
+    else { player.tx = player.x; player.ty = player.y; }
 
     // face whichever axis is dominant for this movement
     if (Math.abs(dx) > Math.abs(dy)) {
@@ -1236,30 +1251,26 @@ function renderHub() {
   pathTile(0, PATH_Y, canvas.width, PATH_H + 8);
   drawPathArrow(hubArea === 0);
 
-  // ---- scenery behind the buildings and characters ----
-  const decor = hubArea === 0
-    ? [['tree', 262, 70], ['tree', 150, 120], ['bench', 200, 190], ['lamp', 176, 70], ['tree', -4, 330], ['bench', 8, 410], ['lamp', 306, 70]]
-    : [['tree', 268, 72], ['tree', 146, 128], ['bench', 196, 196], ['lamp', 176, 72], ['tree', -4, 336], ['bench', 12, 412], ['lamp', 306, 72]];
-  for (const [k, x, y] of decor) if (imgOk(ART[k])) ctx.drawImage(ART[k], x, y, Math.round(ART[k].naturalWidth * HUB_PS), Math.round(ART[k].naturalHeight * HUB_PS));
-  for (let fx = 76; fx < 290; fx += 102) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 530, Math.round(ART.fence.naturalWidth * HUB_PS), Math.round(ART.fence.naturalHeight * HUB_PS));
-  for (const [x, y] of [[4, 520], [296, 524]]) if (imgOk(ART.tree)) ctx.drawImage(ART.tree, x, y, Math.round(ART.tree.naturalWidth * HUB_PS), Math.round(ART.tree.naturalHeight * HUB_PS));
-
-  {
-    const label = `${saveData.club}  \u2022  Div ${divisionNum()}  \u2022  Wk ${saveData.week}  \u2022  S${saveData.season}`;
-    ctx.font = 'bold 12px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const tw = ctx.measureText(label).width + 20;
-    ctx.fillStyle = 'rgba(10,20,30,0.78)';
-    ctx.fillRect(Math.round(canvas.width / 2 - tw / 2) - 12, 70, Math.round(tw), 22);
-    ctx.fillStyle = '#fff';
-    ctx.fillText(label, canvas.width / 2 - 12, 81);
+  // ---- depth-sorted scenery: props, buildings and characters share one sort ----
+  const items = [];
+  const decor = HUB_DECOR[hubArea];
+  hubBlockRects = [];
+  for (const [k, cx, base] of decor) {
+    const im = ART[k], bb = PROP_BBOX[k], sc = PROP_SCALE[k];
+    if (!imgOk(im)) continue;
+    const w = Math.round(im.naturalWidth * sc), h = Math.round(im.naturalHeight * sc);
+    const px = Math.round(cx - (bb[0] + bb[2]) / 2 * sc), py = Math.round(base - bb[3] * sc);
+    items.push({ y: base, draw: () => ctx.drawImage(im, px, py, w, h) });
+    const hw = k === 'bench' ? 22 : k === 'lamp' ? 6 : 10;
+    hubBlockRects.push({ x0: cx - hw, x1: cx + hw, y0: base - 12, y1: base });
   }
-
   for (const z of visibleZones) {
     const im = BUILD_IMG[z.id];
-    if (imgOk(im)) ctx.drawImage(im, z._bx, z._by, Math.round(160 * HUB_BS), Math.round(128 * HUB_BS));
-    else { ctx.fillStyle = z.dot; ctx.fillRect(z._bx + 40, z._by + 30, 80, 60); }
+    items.push({ y: z._door.y, draw: () => {
+      if (imgOk(im)) ctx.drawImage(im, z._bx, z._by, Math.round(160 * HUB_BS), Math.round(128 * HUB_BS));
+      else { ctx.fillStyle = z.dot; ctx.fillRect(z._bx + 40, z._by + 30, 80, 60); }
+    } });
+    hubBlockRects.push({ x0: z._bx + 36 * HUB_BS, x1: z._bx + 119 * HUB_BS, y0: z._by + 29 * HUB_BS, y1: z._door.y });
   }
 
   updatePlayer();
@@ -1282,11 +1293,26 @@ function renderHub() {
   }
   const moving = Math.hypot(player.tx - player.x, player.ty - player.y) > 2;
   sprites.push({ y: player.y, im: chFrame('player', player.facing, moving ? 1 + (player.animFrame % 6) : 0), x: player.x });
-  sprites.sort((a, b) => a.y - b.y);
-  for (const sp of sprites) {
+  for (const sp of sprites) items.push({ y: sp.y, draw: () => {
     if (sp.im) drawChImg(sp.im, Math.round(sp.x - 16 * HUB_CS), Math.round(sp.y - 28 * HUB_CS + (sp.dy || 0)), 32 * HUB_CS, 32 * HUB_CS);
     else { ctx.fillStyle = '#ffe066'; ctx.fillRect(sp.x - 7, sp.y - 14, 14, 14); }
+  } });
+  for (let fx = 76; fx < 290; fx += 102) if (imgOk(ART.fence)) { const f = ART.fence, fw = Math.round(f.naturalWidth * HUB_PS), fh = Math.round(f.naturalHeight * HUB_PS); items.push({ y: 572, draw: () => ctx.drawImage(f, fx, 530, fw, fh) }); }
+  items.sort((a, b) => a.y - b.y);
+  for (const it of items) it.draw();
+
+  {
+    const label = `${saveData.club}  \u2022  Div ${divisionNum()}  \u2022  Wk ${saveData.week}  \u2022  S${saveData.season}`;
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(label).width + 20;
+    ctx.fillStyle = 'rgba(10,20,30,0.78)';
+    ctx.fillRect(Math.round(canvas.width / 2 - tw / 2) - 12, 70, Math.round(tw), 22);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, canvas.width / 2 - 12, 81);
   }
+
 
   if (!dialogue) {
     for (const z of visibleZones) {
