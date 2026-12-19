@@ -433,8 +433,8 @@ function drawScenePlaceholder(label, bg) {
 // Hub is split into two connected areas: manager/training, and fan/kitman.
 // Each area reuses the same two "slots" (left/right) for its zones.
 const SLOT = {
-  left:  { x: 10,  y: 160, w: 160, h: 170, npc: { x: 90,  y: 230 } },
-  right: { x: 190, y: 160, w: 160, h: 170, npc: { x: 270, y: 230 } }
+  left:  { x: 10,  y: 96, w: 160, h: 200, npc: { x: 90,  y: 215 } },
+  right: { x: 190, y: 96, w: 160, h: 200, npc: { x: 270, y: 215 } }
 };
 const ZONES = [
   { id: 'manager',  area: 0, slot: 'left',  label: "Manager's Office", color: '#33334d', dot: '#8899ff',
@@ -486,7 +486,9 @@ function zoneRect(z) {
 }
 
 let hubArea = 0; // 0 = Manager's Office + Training Pitch, 1 = Fan Zone + Kit Room
-const PATH_Y = 500, PATH_H = 40;
+const PATH_Y = 450, PATH_H = 40;
+const HUB_BS = 1.25;  // building scale in the hub
+const HUB_CS = 1.5;   // character and prop scale in the hub
 function pathLabel() {
   return hubArea === 0 ? "Path to Fan Zone & Kit Room \u25BC" : "Path to Manager's Office & Training Pitch \u25B2";
 }
@@ -564,7 +566,7 @@ function updatePlayer() {
 
 function setPlayerTarget(x, y) {
   player.tx = Math.max(10, Math.min(350, x));
-  player.ty = Math.max(162, Math.min(536, y));
+  player.ty = Math.max(200, Math.min(PATH_Y + 46, y));
 }
 
 let dialogue = null;
@@ -945,8 +947,9 @@ function renderHub() {
   const visibleZones = ZONES.filter(z => z.area === hubArea);
   for (const z of visibleZones) {
     const r = zoneRect(z);
-    z._bx = r.x; z._by = r.y + 62;                       // building image top-left (160x128 art)
-    z._door = { x: r.x + 80, y: z._by + 92 };            // door sits at the bottom of the visible art
+    z._by = 100;                                          // building image top (160x128 art, drawn at HUB_BS)
+    z._bx = Math.round(r.x + r.w / 2 - 80 * HUB_BS);      // centred on its slot
+    z._door = { x: r.x + r.w / 2, y: Math.round(z._by + 92 * HUB_BS) };
   }
   const pathTile = (x, y, w, h) => {
     if (!imgOk(ART.path)) { ctx.fillStyle = '#a9a8bd'; ctx.fillRect(x, y, w, h); return; }
@@ -961,21 +964,21 @@ function renderHub() {
 
   // ---- scenery behind the buildings and characters ----
   const decor = hubArea === 0
-    ? [['tree', 0, 395], ['tree', 312, 400], ['tree', 6, 560], ['tree', 300, 556], ['bench', 40, 440], ['bench', 270, 452], ['lamp', 122, 270], ['lamp', 206, 270]]
-    : [['tree', 4, 400], ['tree', 306, 392], ['tree', 20, 556], ['tree', 308, 560], ['bench', 36, 452], ['bench', 276, 446], ['lamp', 122, 270], ['lamp', 206, 270]];
-  for (const [k, x, y] of decor) if (imgOk(ART[k])) ctx.drawImage(ART[k], x, y);
-  for (let fx = 70; fx < 280; fx += 60) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 572);
+    ? [['tree', -6, 322], ['tree', 296, 330], ['tree', 2, 506], ['tree', 288, 512], ['bench', 58, 372], ['bench', 236, 384], ['lamp', 156, 140]]
+    : [['tree', -6, 330], ['tree', 298, 322], ['tree', 6, 512], ['tree', 290, 506], ['bench', 62, 384], ['bench', 232, 372], ['lamp', 156, 140]];
+  for (const [k, x, y] of decor) if (imgOk(ART[k])) ctx.drawImage(ART[k], x, y, Math.round(ART[k].naturalWidth * HUB_CS), Math.round(ART[k].naturalHeight * HUB_CS));
+  for (let fx = 84; fx < 290; fx += 96) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 536, Math.round(ART.fence.naturalWidth * HUB_CS), Math.round(ART.fence.naturalHeight * HUB_CS));
 
   ctx.fillStyle = '#fff';
   ctx.font = '11px monospace';
   ctx.textAlign = 'center';
   ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
-  ctx.fillText(`${saveData.club}  \u2022  Week ${saveData.week}  \u2022  Season ${saveData.season}`, canvas.width / 2, 130);
+  ctx.fillText(`${saveData.club}  \u2022  Week ${saveData.week}  \u2022  Season ${saveData.season}`, canvas.width / 2, 82);
   ctx.shadowBlur = 0;
 
   for (const z of visibleZones) {
     const im = BUILD_IMG[z.id];
-    if (imgOk(im)) ctx.drawImage(im, z._bx, z._by);
+    if (imgOk(im)) ctx.drawImage(im, z._bx, z._by, Math.round(160 * HUB_BS), Math.round(128 * HUB_BS));
     else { ctx.fillStyle = z.dot; ctx.fillRect(z._bx + 40, z._by + 30, 80, 60); }
   }
 
@@ -985,7 +988,7 @@ function renderHub() {
   // ---- characters, sorted by feet so nobody is drawn through anyone ----
   const sprites = [];
   for (const z of visibleZones) {
-    const nx = z._door.x, ny = z._door.y + 26;
+    const nx = z._door.x, ny = z._door.y + 34;
     const dx = player.x - nx, dy = player.y - ny;
     let dir = 'down';
     if (Math.hypot(dx, dy) < 110) dir = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down');
@@ -996,7 +999,7 @@ function renderHub() {
   sprites.push({ y: player.y, im: chFrame('player', player.facing, moving ? 1 + (player.animFrame % 6) : 0), x: player.x });
   sprites.sort((a, b) => a.y - b.y);
   for (const sp of sprites) {
-    if (sp.im) ctx.drawImage(sp.im, Math.round(sp.x - 16), Math.round(sp.y - 28));
+    if (sp.im) ctx.drawImage(sp.im, Math.round(sp.x - 16 * HUB_CS), Math.round(sp.y - 28 * HUB_CS), 32 * HUB_CS, 32 * HUB_CS);
     else { ctx.fillStyle = '#ffe066'; ctx.fillRect(sp.x - 7, sp.y - 14, 14, 14); }
   }
 
@@ -1005,12 +1008,12 @@ function renderHub() {
       const r = zoneRect(z);
       const door = z._door || r.npc;
       const dist = Math.hypot(player.x - door.x, player.y - door.y);
-      if (dist < 75) {
-        drawButton(door.x - 34, door.y - 54, 68, 20, 'Enter', () => { interiorZoneId = z.id; }, '#222244', 9);
+      if (dist < 100) {
+        drawButton(door.x - 40, door.y + 52, 80, 28, 'Enter', () => { interiorZoneId = z.id; }, '#222244', 12);
       }
       const inZone = player.x >= r.x && player.x <= r.x + r.w && player.y >= r.y && player.y <= r.y + r.h;
       if (inZone) {
-        drawButton(r.x + r.w / 2 - 46, r.y + r.h - 24, 92, 18, 'Look around', () => lookAround(z.id), '#1a2a1a', 8);
+        drawButton(r.x + r.w / 2 - 46, z._door.y + 86, 92, 22, 'Look around', () => lookAround(z.id), '#1a2a1a', 11);
       }
     }
     renderBottomBar();
