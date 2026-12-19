@@ -130,6 +130,7 @@ function defaultSave() {
       teammates: 0, manager: 0, fans: 0
     },
     perks: [],
+    money: 100, sponsors: [], sponsorStrikes: {}, sponsorCooldown: {}, homeTier: 0, carTier: 0, moneyLog: [],
     buzz: 0,
     seasonGoals: 0, seasonAssists: 0,
     clubGoals: 0, clubAssists: 0, // running totals at the current club
@@ -157,11 +158,117 @@ function defaultSave() {
 
 let saveData = null;
 
+// ---- Money: wages, sponsors and things to buy ----
+const WAGE_BY_LEVEL = [120, 350, 1100, 3500];            // weekly, by internal level (Division 4 first)
+const SPONSOR_FEE_MULT = [1, 2, 4, 8];
+const SPONSORS = [
+  { id: 'stride', name: 'Stride Boots',      minBuzz: 15, fee: 40,  boost: { shooting: 3 }, blurb: 'Boots that bite: +3 Shooting' },
+  { id: 'zing',   name: 'Zing Energy',       minBuzz: 25, fee: 55,  boost: { stamina: 3 },  blurb: 'Fuel for the legs: +3 Stamina' },
+  { id: 'crown',  name: 'Crown Headbands',   minBuzz: 35, fee: 70,  boost: { heading: 3 },  blurb: 'Stay-put headgear: +3 Heading' },
+  { id: 'velo',   name: 'Velocity Sportswear', minBuzz: 50, fee: 110, boost: { pace: 3 },   blurb: 'Lightweight kit: +3 Pace' },
+  { id: 'capital',name: 'Capital Bank',      minBuzz: 65, fee: 160, boost: { passing: 3 },  blurb: 'Money on the ball: +3 Passing' },
+  { id: 'apex',   name: 'Apex Watches',      minBuzz: 85, fee: 260, boost: { setPieces: 3 }, blurb: 'Precision timing: +3 Set Pieces' }
+];
+const HOMES = [
+  { name: 'Shared flat',    price: 0,      weekly: 0,    rest: 0,    hours: 0, blurb: 'Cramped, noisy, home.' },
+  { name: 'Rented house',   price: 1200,   weekly: 40,   rest: 0.1,  hours: 0, blurb: 'Quieter nights: rest restores 10% more.' },
+  { name: 'Semi-detached',  price: 9000,   weekly: 140,  rest: 0.2,  hours: 1, blurb: 'Rest +20%, and an extra hour in your day.' },
+  { name: 'Detached house', price: 45000,  weekly: 450,  rest: 0.3,  hours: 1, blurb: 'Rest +30%, extra hour.' },
+  { name: 'Mansion',        price: 200000, weekly: 1500, rest: 0.4,  hours: 2, blurb: 'Rest +40%, two extra hours.' }
+];
+const CARS = [
+  { name: 'Bus pass',       price: 0,      weekly: 0,    buzz: 0, hours: 0, blurb: 'Slow, but it gets you there.' },
+  { name: 'Used hatchback', price: 800,    weekly: 25,   buzz: 0, hours: 1, blurb: 'Less time travelling: an extra hour a day.' },
+  { name: 'Saloon',         price: 8000,   weekly: 110,  buzz: 1, hours: 1, blurb: 'Extra hour, and +1 Buzz a week.' },
+  { name: 'Sports car',     price: 40000,  weekly: 400,  buzz: 2, hours: 1, blurb: 'Extra hour, +2 Buzz a week.' },
+  { name: 'Supercar',       price: 160000, weekly: 1200, buzz: 3, hours: 2, blurb: 'Two extra hours, +3 Buzz a week.' }
+];
+function fmtMoney(n) { return '\u00a3' + Math.round(n).toLocaleString('en-GB'); }
+function sponsorSlots() { return Math.min(3, saveData.level); }
+function sponsorFee(sp) { return Math.round(sp.fee * SPONSOR_FEE_MULT[Math.max(0, Math.min(3, saveData.level - 1))]); }
+function weeklyIncome() {
+  let inc = WAGE_BY_LEVEL[Math.max(0, Math.min(3, saveData.level - 1))];
+  for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp) inc += sponsorFee(sp); }
+  return inc;
+}
+function weeklyCosts(home = saveData.homeTier, car = saveData.carTier) { return HOMES[home].weekly + CARS[car].weekly; }
+function dayHours() { return 8 + Math.min(3, HOMES[saveData.homeTier || 0].hours + CARS[saveData.carTier || 0].hours); }
+function restMult() { return 1 + HOMES[saveData.homeTier || 0].rest; }
+function effStat(stat) {
+  let v = (saveData.sportingStats && saveData.sportingStats[stat]) || 0;
+  for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp && sp.boost[stat]) v += sp.boost[stat]; }
+  return Math.min(100, v);
+}
+function sponsorOffers() {
+  return SPONSORS.filter(sp => saveData.buzz >= sp.minBuzz && !(saveData.sponsors || []).includes(sp.id) && (saveData.sponsorCooldown[sp.id] || 0) <= saveData.week + saveData.season * 100);
+}
+function moneyNote(text) { saveData.moneyLog.unshift(text); saveData.moneyLog = saveData.moneyLog.slice(0, 8); }
+// the weekly pay run: wages and sponsor fees in, rent and running costs out
+function weeklyEconomy() {
+  const lines = [];
+  const wage = WAGE_BY_LEVEL[Math.max(0, Math.min(3, saveData.level - 1))];
+  let sponsorIn = 0;
+  for (const id of saveData.sponsors) { const sp = SPONSORS.find(x => x.id === id); if (sp) sponsorIn += sponsorFee(sp); }
+  const costs = weeklyCosts();
+  saveData.money += wage + sponsorIn - costs;
+  saveData.buzz += CARS[saveData.carTier].buzz;
+  lines.push(`Pay day: wages ${fmtMoney(wage)}` + (sponsorIn ? `, sponsors ${fmtMoney(sponsorIn)}` : '') + (costs ? `, bills -${fmtMoney(costs)}` : '') + `. Balance ${fmtMoney(saveData.money)}.`);
+  // can't pay the bills: the car goes first, then the house
+  while (saveData.money < 0 && (saveData.carTier > 0 || saveData.homeTier > 0)) {
+    if (saveData.carTier > 0) { saveData.money += Math.round(CARS[saveData.carTier].price / 2); lines.push(`Bills unpaid: the ${CARS[saveData.carTier].name} was sold.`); saveData.carTier = 0; }
+    else { saveData.money += Math.round(HOMES[saveData.homeTier].price / 2); lines.push(`Bills unpaid: you had to leave the ${HOMES[saveData.homeTier].name}.`); saveData.homeTier = 0; }
+  }
+  if (saveData.money < 0) saveData.money = 0;
+  moneyNote(lines[0]);
+  return lines;
+}
+// after each match: sponsors watch how you played
+function sponsorMatchReview(m) {
+  const news = [];
+  if (!saveData.sponsors.length) return news;
+  const n = m.eventLog.length, won = m.eventLog.filter(e => e.success).length;
+  const rating = n ? won / n : 0.5;
+  const poor = (rating < 0.4 && m.homeScore <= m.awayScore) || m.subbedOff;
+  const good = rating >= 0.5 || m.homeScore > m.awayScore;
+  for (const id of saveData.sponsors.slice()) {
+    const sp = SPONSORS.find(x => x.id === id);
+    if (!sp) continue;
+    if (poor) saveData.sponsorStrikes[id] = (saveData.sponsorStrikes[id] || 0) + 1;
+    else if (good) saveData.sponsorStrikes[id] = 0;
+    const strikes = saveData.sponsorStrikes[id] || 0;
+    if (strikes >= 2 || saveData.buzz < sp.minBuzz - 15) {
+      saveData.sponsors = saveData.sponsors.filter(x => x !== id);
+      saveData.sponsorStrikes[id] = 0;
+      saveData.sponsorCooldown[id] = saveData.week + saveData.season * 100 + 6;
+      news.push(`${sp.name} have ended your deal after poor form.`);
+    } else if (poor) news.push(`${sp.name} are unhappy with that performance. One more and they walk.`);
+  }
+  return news;
+}
+function canBuy(kind, tier) {
+  const list = kind === 'home' ? HOMES : CARS;
+  const cur = kind === 'home' ? saveData.homeTier : saveData.carTier;
+  const item = list[tier];
+  const cost = item.price - Math.round(list[cur].price / 2); // trade-in at half price
+  if (saveData.money < cost) return { ok: false, why: `Need ${fmtMoney(cost)}` };
+  const after = kind === 'home' ? weeklyCosts(tier, saveData.carTier) : weeklyCosts(saveData.homeTier, tier);
+  if (weeklyIncome() < after * 1.25) return { ok: false, why: `Income too low for ${fmtMoney(after)}/wk bills` };
+  return { ok: true, cost };
+}
+function buyAsset(kind, tier) {
+  const c = canBuy(kind, tier);
+  if (!c.ok) return;
+  saveData.money -= c.cost;
+  if (kind === 'home') saveData.homeTier = tier; else saveData.carTier = tier;
+  moneyNote(`Bought: ${(kind === 'home' ? HOMES : CARS)[tier].name} for ${fmtMoney(c.cost)}.`);
+  saveGame();
+}
+
 // ---- Stat scaling and perks ----
 // How a stat compares with what's normal for this division, as a multiplier on timing
 // windows and success odds: 1.0 = par, below par is harder, above par is easier.
 function statScale(stat, perPoint = 0.012) {
-  const v = (saveData && saveData.sportingStats && saveData.sportingStats[stat]) || 0;
+  const v = saveData ? effStat(stat) : 0;
   return Math.max(0.7, Math.min(1.8, 1 + (v - leagueBaseline()) * perPoint));
 }
 // perks come from hub outcomes (relationships built through NPC tasks), never from drills
@@ -399,16 +506,18 @@ function renderTitle() {
 }
 
 function advanceTime(hours) {
-  saveData.hoursUsedToday = Math.min(8, saveData.hoursUsedToday + hours);
+  saveData.hoursUsedToday = Math.min(dayHours(), saveData.hoursUsedToday + hours);
   saveGame();
 }
 
 function nextDay() {
   saveData.dayIndex = (saveData.dayIndex + 1) % 7;
-  if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; }
+  let payLines = null;
+  if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; payLines = weeklyEconomy(); }
   saveData.hoursUsedToday = 0;
   saveGame();
   goToScene('HUB');
+  if (payLines && !dialogue) openDialogue('agent', 'The Agent', payLines.concat(sponsorOffers().length && saveData.sponsors.length < sponsorSlots() ? ['A sponsor wants to talk to you. Check Money in the Menu.'] : []));
 }
 
 
@@ -499,7 +608,7 @@ function loadSprite(name, src) {
   return img;
 }
 
-const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS'];
+const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS', 'MONEY'];
 let currentScene = 'TITLE';
 let buttons = [];
 
@@ -922,10 +1031,10 @@ function lookAround(zoneId) {
 }
 
 function hasTimeFor(hours) {
-  return saveData.hoursUsedToday + hours <= 8;
+  return saveData.hoursUsedToday + hours <= dayHours();
 }
 function notEnoughTimeLines(hours) {
-  const left = 8 - saveData.hoursUsedToday;
+  const left = dayHours() - saveData.hoursUsedToday;
   return [`That'll take ${hours}h and you've only got ${left}h left today, ${getPlayerName()}.`, "Better to come back and start fresh tomorrow than run yourself into the ground."];
 }
 
@@ -1334,18 +1443,19 @@ function renderMenuPanel() {
         }
       } }
   ];
-  if (dayType === 'hub' && saveData.hoursUsedToday < 8) {
+  if (dayType === 'hub' && saveData.hoursUsedToday < dayHours()) {
     items.push({ label: 'Rest', color: '#2e3d5c', onClick: () => {
       openDialogue('rest', 'Take a breather', ['How long do you want to rest?'], {
         taskDef: { type: 'restChoice', options: [
-          { label: 'Short Rest (2h, +15 stam)', hours: 2, staminaDelta: 15 },
-          { label: 'Medium Rest (4h, +40 stam)', hours: 4, staminaDelta: 40 },
-          { label: 'Long Rest (8h, +85 stam)', hours: 8, staminaDelta: 85 }
+          { label: `Short Rest (2h, +${Math.round(15 * restMult())} stam)`, hours: 2, staminaDelta: Math.round(15 * restMult()) },
+          { label: `Medium Rest (4h, +${Math.round(40 * restMult())} stam)`, hours: 4, staminaDelta: Math.round(40 * restMult()) },
+          { label: `Long Rest (8h, +${Math.round(85 * restMult())} stam)`, hours: 8, staminaDelta: Math.round(85 * restMult()) }
         ] }
       });
       menuOpen = false;
     } });
   }
+  items.push({ label: 'Money & Deals', color: '#6b4f1d', onClick: () => { goToScene('MONEY'); menuOpen = false; } });
   items.push({ label: 'My Stats', color: '#3d3d5c', onClick: () => { goToScene('STATS'); menuOpen = false; } });
   items.push({ label: 'Career Stats', color: '#3d3d5c', onClick: () => { goToScene('CAREER'); menuOpen = false; } });
   items.push({ label: 'League Table', color: '#3d3d5c', onClick: () => { goToScene('LEAGUE'); menuOpen = false; } });
@@ -1410,7 +1520,7 @@ function renderTaskOffer(bx, by, bw, bh, contentTop) {
       drawButton(bx + 15, contentTop + 52 + i * 30, optW, 26, opt, resolveTask, '#2e3d5c', 9);
     });
   } else if (t.type === 'restChoice') {
-    const available = Math.max(0, 8 - saveData.hoursUsedToday);
+    const available = Math.max(0, dayHours() - saveData.hoursUsedToday);
     t.options.forEach((opt, i) => {
       const actualHours = Math.min(opt.hours, available);
       const actualStamina = Math.round(opt.staminaDelta * (actualHours / opt.hours));
@@ -2650,7 +2760,7 @@ const EVENT_STAT_LABEL = { header: 'Heading', freekick: 'Set Pieces', finish: 'S
 // and for passing specifically a poor Teammates relationship suppresses it too
 function eventChance(type, opponentDiff) {
   const base = leagueBaseline();
-  const statVal = saveData.sportingStats[EVENT_STAT_MAP[type]];
+  const statVal = effStat(EVENT_STAT_MAP[type]);
   let chance = 58 + (statVal - base) * 0.7;
   chance -= (opponentDiff - base) * 0.35;
   if (type === 'pass') chance += (saveData.relationshipStats.teammates - 50) * 0.4;
@@ -2758,6 +2868,7 @@ function matchAdvanceBeat() {
     const buzzGain = Math.round(m.homeScore * 4 + eventsWon * 1);
     saveData.buzz = Math.max(0, saveData.buzz + buzzGain);
     m.buzzGain = buzzGain;
+    m.news = sponsorMatchReview(m);
     processLeagueGameweek(m.homeScore, m.awayScore);
     saveData.matchPlayedThisWeek = true;
     saveGame();
@@ -3355,6 +3466,77 @@ function drawMatchPitch(variant, top, height, boxTop) {
 
 const SPORTING_STAT_LABELS = { pace: 'Pace', stamina: 'Stamina', passing: 'Passing', vision: 'Vision', heading: 'Heading', shooting: 'Shooting', setPieces: 'Set Pieces', strength: 'Strength' };
 
+let moneyTab = 'sponsors';
+function renderMoney() {
+  ctx.fillStyle = '#16222f';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const cx = canvas.width / 2;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd766'; ctx.font = 'bold 20px monospace';
+  ctx.fillText(fmtMoney(saveData.money), cx, 94);
+  const inc = weeklyIncome(), out = weeklyCosts();
+  ctx.fillStyle = '#c8c8d8'; ctx.font = '13px monospace';
+  ctx.fillText(`Weekly: in ${fmtMoney(inc)}  out ${fmtMoney(out)}  net ${fmtMoney(inc - out)}`, cx, 116);
+  const tabs = [['sponsors', 'Sponsors'], ['home', 'Home'], ['car', 'Car']];
+  tabs.forEach(([k, label], i) => drawButton(12 + i * 114, 128, 108, 34, label, () => { moneyTab = k; }, moneyTab === k ? '#6b4f1d' : '#3d3d5c', 14));
+  let y = 176;
+  ctx.textAlign = 'left';
+  if (moneyTab === 'sponsors') {
+    ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace';
+    ctx.fillText(`Deals ${saveData.sponsors.length}/${sponsorSlots()}. Play badly and they walk.`, 12, y + 6);
+    y += 22;
+    for (const id of saveData.sponsors) {
+      const sp = SPONSORS.find(x => x.id === id); if (!sp) continue;
+      const st = saveData.sponsorStrikes[id] || 0;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#2a3d2a'; ctx.fillRect(12, y, 336, 58); ctx.strokeStyle = '#8ae08a'; ctx.strokeRect(12, y, 336, 58);
+      ctx.fillStyle = '#ffd766'; ctx.font = 'bold 14px monospace'; ctx.fillText(`${sp.name}  ${fmtMoney(sponsorFee(sp))}/wk`, 20, y + 18);
+      ctx.fillStyle = '#fff'; ctx.font = '12px monospace'; ctx.fillText(sp.blurb, 20, y + 36);
+      ctx.fillStyle = st ? '#e0a060' : '#8ae08a'; ctx.fillText(st ? 'Mood: worried' : 'Mood: happy', 20, y + 52);
+      drawButton(268, y + 30, 74, 24, 'Drop', () => { saveData.sponsors = saveData.sponsors.filter(x => x !== id); saveGame(); }, '#5c2e2e', 12);
+      y += 64;
+    }
+    const offers = sponsorOffers();
+    ctx.textAlign = 'left';
+    if (!offers.length && !saveData.sponsors.length) { ctx.fillStyle = '#8a8f9c'; ctx.font = '13px monospace'; wrapAndDraw('No offers yet. Build your Buzz by scoring and playing well.', 12, y + 14, 330, 16); }
+    for (const sp of offers) {
+      if (y > 520) break;
+      const free = saveData.sponsors.length < sponsorSlots();
+      ctx.textAlign = 'left';
+      ctx.fillStyle = '#232a36'; ctx.fillRect(12, y, 336, 58); ctx.strokeStyle = '#555a66'; ctx.strokeRect(12, y, 336, 58);
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText(`${sp.name}  ${fmtMoney(sponsorFee(sp))}/wk`, 20, y + 18);
+      ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace'; ctx.fillText(sp.blurb, 20, y + 36);
+      ctx.fillStyle = '#8a8f9c'; ctx.fillText(free ? 'Offer on the table' : 'No free slot', 20, y + 52);
+      if (free) drawButton(268, y + 30, 74, 24, 'Sign', () => { saveData.sponsors.push(sp.id); saveData.sponsorStrikes[sp.id] = 0; moneyNote(`Signed with ${sp.name}.`); saveGame(); }, '#2e4d2e', 12);
+      y += 64;
+    }
+  } else {
+    const kind = moneyTab, list = kind === 'home' ? HOMES : CARS, cur = kind === 'home' ? saveData.homeTier : saveData.carTier;
+    ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace';
+    ctx.fillText('Price now, bills weekly. Trade-in half.', 12, y + 6);
+    y += 22;
+    list.forEach((it, i) => {
+      if (i === 0 && cur !== 0) return;
+      const owned = i === cur;
+      const c = i > cur ? canBuy(kind, i) : null;
+      ctx.textAlign = 'left';
+      ctx.fillStyle = owned ? '#2a3d2a' : '#232a36'; ctx.fillRect(12, y, 336, 62);
+      ctx.strokeStyle = owned ? '#8ae08a' : '#555a66'; ctx.strokeRect(12, y, 336, 62);
+      ctx.fillStyle = owned ? '#ffd766' : '#fff'; ctx.font = 'bold 14px monospace';
+      ctx.fillText(it.name + (owned ? '  (yours)' : ''), 20, y + 17);
+      ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace';
+      ctx.fillText(i ? `${fmtMoney(it.price)} + ${fmtMoney(it.weekly)}/wk` : 'Free', 20, y + 33);
+      ctx.fillText(it.blurb.length > 44 ? it.blurb.slice(0, 44) : it.blurb, 20, y + 49);
+      if (i > cur) {
+        if (c.ok) drawButton(272, y + 6, 70, 26, 'Buy', () => buyAsset(kind, i), '#2e4d2e', 13);
+        else { ctx.fillStyle = '#e0a060'; ctx.font = '11px monospace'; ctx.textAlign = 'right'; ctx.fillText(c.why.length > 26 ? c.why.slice(0, 26) : c.why, 342, y + 20); ctx.textAlign = 'left'; }
+      }
+      y += 68;
+    });
+  }
+  drawButton(cx - 90, 592, 180, 36, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
+}
+
 function renderPerks() {
   ctx.fillStyle = '#16222f';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -3697,6 +3879,10 @@ function renderMatch() {
       ctx.font = 'bold 14px monospace';
       ctx.fillText(`Buzz +${m.buzzGain} (now ${saveData.buzz})`, canvas.width / 2, y);
       y += 18;
+      if (m.news && m.news.length) {
+        ctx.fillStyle = '#e0a060'; ctx.font = '12px monospace';
+        for (const n of m.news) { wrapAndDrawCentered(n, canvas.width / 2, y + 6, 320, 14); y += 34; }
+      }
     }
     drawButton(canvas.width / 2 - 90, y + 16, 180, 32, 'Back to Hub', () => { matchState = null; goToScene('HUB'); }, '#3d3d5c');
     return;
@@ -3923,10 +4109,10 @@ function renderStatusBar() {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   let label = `Wk ${saveData.week} • ${dayName} (${typeLabel})`;
-  if (dayType === 'hub') label += ` • ${saveData.hoursUsedToday}/8h`;
+  if (dayType === 'hub') label += ` • ${saveData.hoursUsedToday}/${dayHours()}h`;
   ctx.fillText(label, 8, 18);
 
-  const dayDone = dayType === 'hub' && saveData.hoursUsedToday >= 8;
+  const dayDone = dayType === 'hub' && saveData.hoursUsedToday >= dayHours();
   drawButton(canvas.width - 96, 4, 90, 28, dayDone ? 'Next Day ▶' : 'Skip Day ▶', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 13);
 
   ctx.fillStyle = '#ddd';
@@ -3947,7 +4133,7 @@ function renderStatusBar() {
 let pendingConfirm = null;
 function requestNextDay() {
   const dayType = getDayType(saveData.dayIndex);
-  if (dayType === 'hub' && saveData.hoursUsedToday < 8) {
+  if (dayType === 'hub' && saveData.hoursUsedToday < dayHours()) {
     pendingConfirm = 'skipDay';
   } else {
     nextDay();
@@ -3970,7 +4156,7 @@ function renderAgentSkipConfirm() {
   ctx.font = 'bold 12px monospace';
   ctx.fillText('THE AGENT', canvas.width / 2, by + 22);
 
-  const hoursLeft = 8 - saveData.hoursUsedToday;
+  const hoursLeft = dayHours() - saveData.hoursUsedToday;
   ctx.fillStyle = '#fff';
   ctx.font = '10px monospace';
   ctx.fillText(`You've still got ${hoursLeft}h free today.`, canvas.width / 2, by + 48);
@@ -4060,6 +4246,7 @@ function render() {
     case 'LEAGUE': renderLeague(); break;
     case 'SEASONEND': renderSeasonEnd(); break;
     case 'PERKS': renderPerks(); break;
+    case 'MONEY': renderMoney(); break;
   }
   if (saveData && saveData.seasonEnd && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('SEASONEND');
 
