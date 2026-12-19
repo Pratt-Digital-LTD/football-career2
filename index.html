@@ -514,6 +514,8 @@ function advanceTime(hours) {
   saveGame();
 }
 
+// days without contact before a character complains: a fortnight at the bottom, tighter up the divisions
+function missGap() { return ({ 4: 14, 3: 11, 2: 9, 1: 7 })[divisionNum()] || 14; }
 function updateMissing() {
   const abs = saveData.week * 7 + saveData.dayIndex, rel = saveData.relationshipStats;
   saveData.lastMet = saveData.lastMet || {}; saveData.relSnap = saveData.relSnap || {};
@@ -528,7 +530,7 @@ function updateMissing() {
   const must = { manager: 'manager', teammates: 'teammate', fans: 'fan', kit: 'kitman' };
   for (const k of keys) {
     if (!saveData.introSteps[must[k]] || (rel[k] || 0) < 4) continue;
-    if (abs - saveData.lastMet[k] >= 7) {
+    if (abs - saveData.lastMet[k] >= missGap()) {
       const lost = Math.min(rel[k], k === 'kit' ? 1 : (rel[k] >= 20 ? 3 : 2));
       rel[k] -= lost; saveData.relSnap[k] = rel[k]; saveData.lastMet[k] = abs - 2;
       saveData.missPending = { npc: who[k], track: k, lost }; return;
@@ -536,7 +538,7 @@ function updateMissing() {
   }
 }
 const MISS_LINES = {
-  manager: ["Oi. I've not seen you in the office for a week. Don't forget who picks the team."],
+  manager: ["Oi. I've not seen you in the office for ages. Don't forget who picks the team."],
   teammate: ["Where've you been? The lads are asking if you've quit. Come and see us."],
   fan: ["Hey, don't forget about us! The supporters haven't seen you in ages."],
   kitman: ["Oi, new lad. My kit room's got cobwebs because you never visit. Don't forget me."]
