@@ -1295,6 +1295,20 @@ function renderDialogueBox() {
   ctx.strokeStyle = '#8888aa';
   ctx.strokeRect(bx, by, bw, bh);
 
+  {
+    // head and shoulders portrait popping out of the top-right corner of the box
+    const pim = PORTRAITS[PORTRAIT_FOR[dialogue.npcId]];
+    if (pim && pim.complete && pim.naturalWidth > 0) {
+      const ps = 80, px = bx + bw - ps - 8, py = by - ps + 22;
+      ctx.fillStyle = '#20202f';
+      ctx.fillRect(px - 4, py - 4, ps + 8, ps + 8);
+      ctx.drawImage(pim, px, py, ps, ps);
+      ctx.strokeStyle = '#ffd766';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(px - 2, py - 2, ps + 4, ps + 4);
+      ctx.lineWidth = 1;
+    }
+  }
   ctx.textAlign = 'left';
   ctx.fillStyle = '#ffd766';
   ctx.font = 'bold 12px monospace';
@@ -1314,6 +1328,9 @@ function renderDialogueBox() {
 }
 
 // ---------- Platformer (Step 3) ----------
+const PORTRAIT_FOR = { agent: 'agent', manager: 'manager', teammate: 'deano', fan: 'sheila', kitman: 'baz' };
+const PORTRAITS = {};
+for (const k of ['agent', 'manager', 'deano', 'sheila', 'baz']) PORTRAITS[k] = loadSprite('pt_' + k, 'art/train/portrait_' + k + '.png');
 const PF_TILE = 36; // display size (source tiles are 18px, upscaled 2x)
 const PF_DRAW_W = 84, PF_DRAW_H = 104; // player's visual sprite size (bigger than the hitbox)
 const PF_GRAVITY = 1400;

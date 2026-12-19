@@ -227,3 +227,4 @@ somewhere in the game (a credits screen, an about page, etc.) before release.
 - Ground path tile: Kenney Urban Pack (kenney.nl), CC0.
 - Characters, buildings, props, interiors and stadium backdrop: generated with PixelLab (pixellab.ai) under Pratt Digital's subscription.
 - Training drill art (ground, ball, coin, flag, targets, hurdle, hanging bar, goals, backdrop) and the crouch animation: generated with PixelLab, same shared palette as the characters.
+- NPC dialogue portraits (Agent, Manager, Deano, Sheila, Baz): generated with PixelLab.
