@@ -127,8 +127,9 @@ function defaultSave() {
       heading: 0, shooting: 0, setPieces: 0, strength: 0
     },
     relationshipStats: {
-      teammates: 0, manager: 0, fans: 0
+      teammates: 0, manager: 0, fans: 0, kit: 0
     },
+    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0,
     perks: [],
     money: 100, sponsors: [], sponsorStrikes: {}, sponsorCooldown: {}, homeTier: 0, carTier: 0, moneyLog: [],
     buzz: 0,
@@ -198,6 +199,7 @@ function restMult() { return 1 + HOMES[saveData.homeTier || 0].rest; }
 function effStat(stat) {
   let v = (saveData.sportingStats && saveData.sportingStats[stat]) || 0;
   for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp && sp.boost[stat]) v += sp.boost[stat]; }
+  v += gearBoost(stat);
   return Math.min(100, v);
 }
 function sponsorOffers() {
@@ -508,6 +510,7 @@ function renderTitle() {
 
 function advanceTime(hours) {
   saveData.hoursUsedToday = Math.min(dayHours(), saveData.hoursUsedToday + hours);
+  maybeEncounter(hours);
   saveGame();
 }
 
@@ -611,7 +614,7 @@ function loadSprite(name, src) {
   return img;
 }
 
-const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS', 'MONEY'];
+const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS', 'MONEY', 'MINIGAME'];
 let currentScene = 'TITLE';
 let buttons = [];
 
@@ -637,7 +640,8 @@ canvas.addEventListener('click', (e) => {
       return;
     }
   }
-  if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !interiorZoneId) {
+  if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !interiorZoneId && !boardOpen) {
+    if (questHubTap(x, y)) return;
     setPlayerTarget(x, y);
   }
 });
@@ -769,7 +773,7 @@ const PROP_SCALE = { tree: 2.4, lamp: 1.9, bench: 1.7 };
 // [kind, centre x, base y] so scale changes never move where a prop stands
 const HUB_DECOR = [
   [['tree', 300, 152], ['tree', 196, 212], ['bench', 248, 245], ['lamp', 252, 168], ['lamp', 338, 168], ['tree', 36, 420], ['bench', 54, 468], ['tree', 36, 592], ['tree', 330, 596]],
-  [['tree', 300, 152], ['tree', 190, 222], ['bench', 246, 250], ['lamp', 250, 172], ['lamp', 338, 172], ['tree', 36, 428], ['bench', 56, 470], ['tree', 36, 592], ['tree', 330, 596]]
+  [['tree', 300, 152], ['tree', 190, 222], ['bench', 246, 250], ['lamp', 250, 172], ['lamp', 338, 172], ['board', 50, 412], ['bench', 56, 470], ['tree', 36, 592], ['tree', 330, 596]]
 ];
 let hubBlockRects = [];
 function hubBlocked(x, y) {
@@ -1063,6 +1067,7 @@ function openTaskDialogue(npcId, npcName, track) {
     openDialogue(npcId, npcName, [`Still no joy finding ${saveData.activeFetch.itemName}? Have a look around the ground for me.`]);
     return;
   }
+  if (questOffer(npcId, npcName)) return;
   const task = getTrackTask(track);
   if (!hasTimeFor(task.hours)) {
     openDialogue('agent', 'The Agent', notEnoughTimeLines(task.hours));
@@ -1073,6 +1078,7 @@ function openTaskDialogue(npcId, npcName, track) {
 
 function talkTo(id) {
   if (dialogue) return;
+  if (questOnTalk(id)) return;
 
   if (id === 'manager') {
     if (saveData.introSteps.manager) {
@@ -1114,7 +1120,7 @@ function talkTo(id) {
     }
   } else if (id === 'kitman') {
     if (saveData.introSteps.kitman) {
-      openDialogue('kitman', 'Baz', ["Alright. Boots are clean, kit's sorted. Off you go."]);
+      if (!questOffer('kitman', 'Baz')) openDialogue('kitman', 'Baz', [pickRand(["Alright. Boots are clean, kit's sorted. Off you go.", "Mind the mud on your way out. I've only just mopped.", "Nothing for you this week. Keep your boots clean and I'll keep my gear tidy."]), gearSummary()]);
     } else {
       openDialogue('kitman', 'Baz', KITMAN_LINES, { introStepOnClose: 'kitman' });
     }
@@ -1192,6 +1198,695 @@ function updateWanderers(area) {
   }
 }
 
+// =====================================================================================
+// QUESTS, NOTICEBOARD, ENCOUNTERS, MINI-GAMES, GEAR
+// =====================================================================================
+const NPC_PLACE = { manager: "the Manager's Office (first screen)", teammate: 'the Training Pitch (first screen)', fan: 'the Fan Zone (second screen)', kitman: 'the Kit Room (second screen)' };
+const NPC_TRACK = { manager: 'manager', teammate: 'teammates', fan: 'fans', kitman: 'kit' };
+const NPC_SHORT = { manager: 'the Gaffer', teammate: 'Deano', fan: 'Sheila', kitman: 'Baz' };
+const TRACK_NAME = { manager: 'Manager', teammates: 'Teammates', fans: 'Fans', kit: 'Kit' };
+const QUEST_GIVERS = ['manager', 'teammate', 'fan', 'kitman'];
+
+// spots in the hub scenery where a quest item can be hidden (glints when you are hunting)
+const HUNT_SPOTS = [
+  { area: 0, x: 248, y: 238, label: "the blue bench near the Manager's Office" },
+  { area: 0, x: 44, y: 412, label: 'the big tree on the far left' },
+  { area: 0, x: 54, y: 460, label: 'the bench by the left path' },
+  { area: 0, x: 338, y: 160, label: 'the lamp post on the far right' },
+  { area: 1, x: 246, y: 243, label: 'the blue bench by the Kit Room' },
+  { area: 1, x: 190, y: 214, label: 'the tree between the two buildings' },
+  { area: 1, x: 56, y: 462, label: 'the bench at the bottom left' },
+  { area: 1, x: 338, y: 164, label: 'the lamp post on the right' }
+];
+const WANDER_DESC = {
+  fan1: { name: 'Mick', area: 0, d: 'a bloke in a blue bobble hat and a puffer jacket' },
+  fan3: { name: 'Old Stan', area: 0, d: 'an older man in a flat cap with a grey moustache' },
+  mate1: { name: 'Ollie', area: 0, d: 'a blond lad in the light blue club kit' },
+  fan2: { name: 'Priya', area: 1, d: 'a woman with long dark hair and a navy scarf' },
+  fan4: { name: 'Jordan', area: 1, d: 'a lad with spiky brown hair in a stripy shirt' },
+  fan5: { name: 'Ruby', area: 1, d: 'a girl with bright red hair' },
+  fan6: { name: 'Tyrone', area: 1, d: 'a kid with curly dark hair in a blue shirt' },
+  mate2: { name: 'Sami', area: 1, d: 'a dark haired lad in the light blue club kit' }
+};
+const AREA_TEXT = ['around the Office and the Training Pitch (first screen)', 'around the Fan Zone and the Kit Room (second screen)'];
+
+// kind: courier | hunt | find | chain | game | dilemma
+const QUESTS = {
+  // ---------- Manager ----------
+  m_env: { giver: 'manager', title: 'Sealed envelope', kind: 'courier', hours: 1, stam: -3, rel: 3, money: 15, item: 'sealed envelope', to: 'fan',
+    blurb: 'Deliver an envelope to Sheila.', offer: ["Take this sealed envelope round to Sheila at the Fan Zone. Don't open it, and don't dawdle."], handLine: 'Good lad. Straight there, mind.',
+    deliver: ["The Gaffer's season ticket forms. Tell him thanks, and that his handwriting is still dreadful."] },
+  m_sheet: { giver: 'manager', title: 'Team sheet', kind: 'courier', hours: 1, stam: -3, rel: 3, money: 15, item: 'team sheet', to: 'teammate',
+    blurb: 'Take the team sheet to Deano.', offer: ["Deano needs the team sheet. Run it over to the Training Pitch for me."], handLine: 'Handwritten, so go easy on it.',
+    deliver: ["Ha, I'm on the bench again. Cheers for bringing it. Tell him I'll sulk quietly."] },
+  m_whistle: { giver: 'manager', title: 'Missing whistle', kind: 'hunt', hours: 2, stam: -5, rel: 3, money: 20, item: 'whistle',
+    blurb: 'Find the Gaffer\'s lost whistle.', offer: ["I've lost my whistle again. It's somewhere out on the grounds. Can you have a scout around?"],
+    done: ["That's the one. Third whistle this season. Good work."] },
+  m_tape: { giver: 'manager', title: 'Tactics board', kind: 'game', game: 'tactics', hours: 2, stam: -6, rel: 4, money: 20,
+    blurb: 'Copy the Gaffer\'s patterns.', offer: ["Come and look at the tactics board. I'll show you a pattern of movements, and you copy it back."],
+    done: ["Sharp. You'll make a decent tactician if you stop sulking on the bench."] },
+  m_scout: { giver: 'manager', title: 'Track someone down', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
+    blurb: 'Find someone who is asking after you.', offer: ["Somebody's been asking about you around the ground. Go and find them, and be polite about it."],
+    foundLine: (n) => `Ah, that'll be me. I'm ${n}. The Gaffer said you'd come looking. Good to meet you.` },
+  m_dil: { giver: 'manager', title: 'Who do you back?', kind: 'dilemma', hours: 2, stam: -4,
+    offer: ["Film session with me this afternoon, or the five-a-side Deano's organising? Your call, but I'll remember it."],
+    options: [{ label: 'Film session with the Gaffer', fx: { rel: { manager: 3, teammates: -1 } }, result: "Good choice. Pull up a chair, we'll go through their back four." },
+              { label: 'Five-a-side with Deano', fx: { rel: { teammates: 3, manager: -1 } }, result: "Hmm. Fine. Enjoy your kickabout. I'll be watching the tape." }] },
+  // ---------- Deano ----------
+  d_boots: { giver: 'teammate', title: 'Boots for Baz', kind: 'courier', hours: 1, stam: -3, rel: 3, money: 15, item: 'pair of boots', to: 'kitman',
+    blurb: 'Take Deano\'s boots to Baz.', offer: ["Can you take these boots round to Baz? He's re-studding them. Kit Room, second screen."], handLine: 'They smell, fair warning.',
+    deliver: ["Deano's boots. Lord. These have seen things. Tell him they'll be ready Thursday."] },
+  d_water: { giver: 'teammate', title: 'Lost water bottle', kind: 'hunt', hours: 2, stam: -5, rel: 3, money: 15, item: 'water bottle',
+    blurb: 'Find a lost water bottle.', offer: ["Mate, I've lost my water bottle. The blue one. It's got to be somewhere around the grounds."],
+    done: ["That's the one! My lucky bottle. Honestly, what would I do without you."] },
+  d_pen: { giver: 'teammate', title: 'Penalty challenge', kind: 'game', game: 'penalty', hours: 2, stam: -8, rel: 4, money: 20,
+    blurb: 'Five penalties against Deano.', offer: ["Fancy a penalty challenge? Five spots each. Loser buys the tea."],
+    done: ["Not bad, new lad. Not bad at all. Tea's on me."] },
+  d_chain: { giver: 'teammate', title: 'Sound them out', kind: 'chain', hours: 2, stam: -4, rel: 3, money: 20,
+    blurb: 'Gather opinions on the new shape.', offer: ["Can you find out what the Gaffer and Sheila think of the new shape? I'd ask myself, but they'd both know why."],
+    steps: [{ to: 'manager', ask: 'Ask the Gaffer what he thinks of the new shape.', reply: ["The new shape? It's sound. Tell Deano to stop moaning and tell Sheila to keep it quiet."] },
+            { to: 'fan', ask: 'Now ask Sheila what the fans think.', reply: ["The fans love it, and we've heard a rumour it's three at the back. Tell Deano he owes me a pint."] }],
+    done: ["So they both like it. Brilliant. You're a proper diplomat, you."] },
+  d_find: { giver: 'teammate', title: 'Lost lad', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
+    blurb: 'Find someone wandering around.', offer: ["There's someone been wandering about who wants a word with you. Can't find them myself. Have a look?"],
+    foundLine: (n) => `Oh hi! I'm ${n}. Deano said you'd come looking. Cheers, nice to meet you.` },
+  d_dil: { giver: 'teammate', title: 'Cover for me', kind: 'dilemma', hours: 2, stam: -4,
+    offer: ["Be a pal. The Gaffer wants me in early and I'm shattered. Cover for me and say I'm injured?"],
+    options: [{ label: 'Cover for Deano', fx: { rel: { teammates: 3, manager: -2 } }, result: "Legend. I owe you one. Don't tell the Gaffer I said that." },
+              { label: 'Tell him to get up', fx: { rel: { manager: 2, teammates: -1 } }, result: "Ugh. Fine. You're no fun. But you're probably right." }] },
+  // ---------- Sheila ----------
+  s_scarves: { giver: 'fan', title: 'Scarf delivery', kind: 'courier', hours: 1, stam: -3, rel: 3, money: 15, item: 'box of scarves', to: 'kitman',
+    blurb: 'Take scarves to Baz.', offer: ["These scarves are for the matchday stall. Could you drop them with Baz in the Kit Room?"], handLine: 'Mind, they are heavier than they look.',
+    deliver: ["Matchday scarves. Right. I'll put them next to the programmes. Tell Sheila the blue ones are the good ones."] },
+  s_banner: { giver: 'fan', title: 'Banner search', kind: 'hunt', hours: 2, stam: -5, rel: 3, money: 20, item: 'club banner',
+    blurb: 'Find the missing club banner.', offer: ["The club banner has vanished and the match is coming. It's got to be somewhere out on the grounds."],
+    done: ["The banner! You've saved the matchday display. The fans will hear about this."] },
+  s_keepy: { giver: 'fan', title: 'Keepy-uppy challenge', kind: 'game', game: 'keepy', hours: 2, stam: -6, rel: 4, money: 20,
+    blurb: 'Show off your keepy-uppies.', offer: ["The supporters bet me you can't do ten keepy-uppies. Prove them wrong?"],
+    done: ["Ten! The supporters owe me a fiver. Thank you!"] },
+  s_chain: { giver: 'fan', title: 'Flag day plans', kind: 'chain', hours: 2, stam: -4, rel: 3, money: 20,
+    blurb: 'Pass the word on about flag day.', offer: ["We're planning a flag day for the big match. Could you tell Deano and then the Gaffer? It's a surprise, so keep it hush."],
+    steps: [{ to: 'teammate', ask: 'Tell Deano about the flag day.', reply: ["Flag day? Mint. I'll tell the lads to wave back. Better tell the Gaffer too."] },
+            { to: 'manager', ask: 'Now tell the Gaffer.', reply: ["A flag day. Fine, as long as nobody stands on the touchline. Tell Sheila I said it's a good idea."] }],
+    done: ["Both on board. You're a star. The fans will love it."] },
+  s_find: { giver: 'fan', title: 'A supporter wants you', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
+    blurb: 'Meet a supporter who wants a word.', offer: ["There's a supporter who'd love to meet you. I'm tied up, so could you find them?"],
+    foundLine: (n) => `Oh wow, you came to find me! I'm ${n}. I've been a supporter for years. Brilliant.` },
+  s_dil: { giver: 'fan', title: 'Autographs or youth day', kind: 'dilemma', hours: 2, stam: -5,
+    offer: ["Two things, and you can only do one. Sign autographs at the Fan Zone, or help the Gaffer with the youth session. Which?"],
+    options: [{ label: 'Sign autographs', fx: { rel: { fans: 3, manager: -1 }, buzz: 2 }, result: "Lovely. They'll be queuing round the block." },
+              { label: 'Help the youth session', fx: { rel: { manager: 3, fans: -1 } }, result: "The youngsters are lucky to have you. I'll cover the autographs myself." }] },
+  // ---------- Baz ----------
+  b_bag: { giver: 'kitman', title: 'Matchday bag', kind: 'courier', hours: 1, stam: -3, rel: 3, money: 15, item: 'matchday bag', to: 'teammate',
+    blurb: 'Take a kit bag to Deano.', offer: ["Take Deano's matchday bag round to him. Training Pitch, first screen. And no, don't look inside."], handLine: 'Cheers. He\'ll lose it otherwise.',
+    deliver: ["My bag! Baz packed the right socks for once. Tell him he's a hero."] },
+  b_studs: { giver: 'kitman', title: 'Spare studs', kind: 'hunt', hours: 2, stam: -5, rel: 3, money: 20, item: 'box of studs',
+    blurb: 'Find a dropped box of studs.', offer: ["I dropped a box of studs on my rounds. Somewhere out on the grounds. Can you keep an eye out?"],
+    done: ["That's the box. Half of them are bent, but it's the thought that counts."] },
+  b_shirts: { giver: 'kitman', title: 'Sort the shirts', kind: 'game', game: 'kitmatch', hours: 2, stam: -5, rel: 4, money: 20,
+    blurb: 'Match up the shirt numbers.', offer: ["The numbers on these shirts are all over the place. Match them up in pairs and I'll owe you."],
+    done: ["Sorted. Nobody's playing in the wrong shirt this week. Probably."] },
+  b_chain: { giver: 'kitman', title: 'Laundry rota', kind: 'chain', hours: 2, stam: -4, rel: 3, money: 20,
+    blurb: 'Pass on the laundry rota.', offer: ["There's a new laundry rota. Take it to Deano, then to Sheila. They'll moan, but they'll thank me."],
+    steps: [{ to: 'teammate', ask: 'Take the rota to Deano first.', reply: ["Laundry rota. Mine's a Tuesday. Brilliant. Better show Sheila too."] },
+            { to: 'fan', ask: 'Then take it to Sheila.', reply: ["Even the supporters get a rota? Fine. Tell Baz thanks, and that I'll hold him to it."] }],
+    done: ["Both done? Lovely. You've saved me a morning."] },
+  b_find: { giver: 'kitman', title: 'Find the ball boy', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
+    blurb: 'Find someone who owes Baz a favour.', offer: ["Someone's been nicking my cones. Find them, and be nice about it. I think they're sorry."],
+    foundLine: (n) => `Er... yeah, I'm ${n}. I borrowed the cones. Tell Baz I'm sorry. Honestly.` },
+  b_dil: { giver: 'kitman', title: 'Help me out', kind: 'dilemma', hours: 2, stam: -5,
+    offer: ["I've got a mountain of kit to fold, and the Gaffer wants you at the youth game. Help me, or go?"],
+    options: [{ label: 'Help Baz fold kit', fx: { rel: { kit: 3, manager: -1 } }, result: "Good lad. Folded and stacked. I'll put in a word with the gear." },
+              { label: 'Go to the youth game', fx: { rel: { manager: 3, kit: -1 } }, result: "Fine. Don't blame me when I'm still folding at midnight." }] },
+  // ---------- Story arcs (3 steps each, one step a week) ----------
+  s_a1: { giver: 'fan', arc: 'trust', title: 'Trust campaign: petitions', kind: 'courier', hours: 1, stam: -3, rel: 4, money: 20, item: 'stack of petitions', to: 'manager',
+    blurb: 'Arc: take the petitions to the Gaffer.', offer: ["I'm starting a supporters' trust campaign. First step: take these petitions to the Gaffer. He'll grumble, but he'll sign."], handLine: 'Be nice to him!',
+    deliver: ["Petitions. Of course. Hand me a pen. Tell Sheila I'm in, but I want a seat in the directors' box."] },
+  s_a2: { giver: 'fan', arc: 'trust', title: 'Trust campaign: the legend', kind: 'find', target: 'fan3', hours: 1, stam: -3, rel: 4, money: 20,
+    blurb: 'Arc: find the club legend.', offer: ["Next, we need Old Stan, the club legend. Flat cap, grey moustache. Find him and get his backing."],
+    foundLine: () => "Stan here. Sheila's trust? About time. Count me in, and tell her I'll bring the flask." },
+  s_a3: { giver: 'fan', arc: 'trust', title: 'Trust campaign: the banner', kind: 'hunt', hours: 2, stam: -5, rel: 4, money: 30, item: 'old terrace banner',
+    blurb: 'Arc: find the old terrace banner.', offer: ["Last step. The old terrace banner from the cup run has gone missing. It's out on the grounds somewhere. Find it and the trust is made."],
+    done: ["The old banner! The trust has launched, and it's your doing. The fans will never forget this."] },
+  d_a1: { giver: 'teammate', arc: 'bootroom', title: 'Boot room: the medal', kind: 'hunt', hours: 2, stam: -5, rel: 4, money: 20, item: 'cup medal',
+    blurb: 'Arc: find Deano\'s cup medal.', offer: ["I've lost my cup medal. The only one I've got. It's out on the grounds somewhere. Please find it."],
+    done: ["My medal! You legend. I'm calling this the start of something. Come see me next week."] },
+  d_a2: { giver: 'teammate', arc: 'bootroom', title: 'Boot room: the shootout', kind: 'game', game: 'penalty', hours: 2, stam: -8, rel: 4, money: 20,
+    blurb: 'Arc: win the five-a-side shootout.', offer: ["Right, the five-a-side final is on penalties. I'm picking you as my taker. Don't let me down."],
+    done: ["Cool as ice. The lads are going to want you in every shootout from now on."] },
+  d_a3: { giver: 'teammate', arc: 'bootroom', title: 'Boot room: the announcement', kind: 'chain', hours: 2, stam: -4, rel: 4, money: 30,
+    blurb: 'Arc: announce the final.', offer: ["The five-a-side final is on. Tell the Gaffer, then Sheila. We need a crowd."],
+    steps: [{ to: 'manager', ask: 'Tell the Gaffer about the five-a-side final.', reply: ["A final? I'll bring the tea urn. Tell Deano I want the first goal."] },
+            { to: 'fan', ask: 'Now tell Sheila.', reply: ["A final! We'll bring flags. Tell Deano it's going to be the best day of the season."] }],
+    done: ["The whole club turned up for the final. That's all down to you. Proper team player."] },
+  m_a1: { giver: 'manager', arc: 'dugout', title: 'Dugout: the dossier', kind: 'courier', hours: 1, stam: -3, rel: 4, money: 20, item: 'scouting dossier', to: 'teammate',
+    blurb: 'Arc: deliver the scouting dossier.', offer: ["I'm putting together a scouting report on next week's opposition. Take this dossier to Deano. He knows their left back."], handLine: 'Eyes only.',
+    deliver: ["Their left back? Slow on the turn. I'll add it in. Tell the Gaffer he's a genius."] },
+  m_a2: { giver: 'manager', arc: 'dugout', title: 'Dugout: the board', kind: 'game', game: 'tactics', hours: 2, stam: -6, rel: 4, money: 20,
+    blurb: 'Arc: learn the new patterns.', offer: ["Time to learn the new patterns properly. Copy them back to me from the board."],
+    done: ["That's the shape. I'm starting to think you could be a manager one day."] },
+  m_a3: { giver: 'manager', arc: 'dugout', title: 'Dugout: spread the word', kind: 'chain', hours: 2, stam: -4, rel: 4, money: 30,
+    blurb: 'Arc: brief the club.', offer: ["Brief Sheila, then Baz, on the new system. I want everyone on the same page."],
+    steps: [{ to: 'fan', ask: 'Brief Sheila first.', reply: ["A new system. Marvellous. The fans will be asking about it for weeks. Better tell Baz."] },
+            { to: 'kitman', ask: 'Now tell Baz.', reply: ["New system? New bibs, then. Tell the Gaffer I'm on it."] }],
+    done: ["Everyone's on the same page. The dressing room is buzzing. Excellent work."] },
+  b_a1: { giver: 'kitman', arc: 'locker', title: 'Locker: lost studs', kind: 'hunt', hours: 2, stam: -5, rel: 4, money: 20, item: 'pair of premium studs',
+    blurb: 'Arc: find the premium studs.', offer: ["I had a pair of top studs in my coat. Gone. They're out on the grounds. Find them and I'll make it worth your while."],
+    done: ["The good studs. Stud-ying them now. Come back next week, I've got something for you."] },
+  b_a2: { giver: 'kitman', arc: 'locker', title: 'Locker: Deano\'s order', kind: 'courier', hours: 1, stam: -3, rel: 4, money: 20, item: 'new match boots', to: 'teammate',
+    blurb: 'Arc: take Deano his new boots.', offer: ["Deano's new boots are ready. Take them to him, and tell him no, they're not free."], handLine: 'Handle with care.',
+    deliver: ["New boots! Smell that leather. Tell Baz I'll make it up to him with a tenner and some banter."] },
+  b_a3: { giver: 'kitman', arc: 'locker', title: 'Locker: the big sort', kind: 'game', game: 'kitmatch', hours: 2, stam: -5, rel: 4, money: 30,
+    blurb: 'Arc: sort the whole kit room.', offer: ["Big sort of the kit room. Match up the lot, and I'll give you a gift from the back shelf."],
+    done: ["Spotless. That's the kit room sorted for the season. You've earned the good stuff."] }
+};
+const ARCS = {
+  trust:    { giver: 'fan', start: 1, steps: ['s_a1', 's_a2', 's_a3'], final: { rel: { fans: 6 }, buzz: 6, money: 150 }, text: "The supporters' trust is launched. The fans love you." },
+  bootroom: { giver: 'teammate', start: 2, steps: ['d_a1', 'd_a2', 'd_a3'], final: { rel: { teammates: 6 }, buzz: 6, money: 100 }, text: 'You are now one of the lads, properly.' },
+  dugout:   { giver: 'manager', start: 3, steps: ['m_a1', 'm_a2', 'm_a3'], final: { rel: { manager: 6 }, buzz: 5, money: 200 }, text: 'The Gaffer trusts you with the tactics now.' },
+  locker:   { giver: 'kitman', start: 4, steps: ['b_a1', 'b_a2', 'b_a3'], final: { rel: { kit: 8 }, buzz: 3, money: 100 }, text: "Baz reckons you're the best thing to happen to his kit room." }
+};
+
+// ---------- Kit room gear: unlocked by the Kit relationship, small passive boosts ----------
+const GEAR = [
+  { need: 6, name: 'Worn-in boots', boost: { shooting: 2 }, desc: 'Shooting +2' },
+  { need: 14, name: 'Proper shin pads', boost: { strength: 2, heading: 1 }, desc: 'Strength +2, Heading +1' },
+  { need: 26, name: 'Matchday boots', boost: { pace: 3, shooting: 2 }, desc: 'Pace +3, Shooting +2' },
+  { need: 40, name: 'Custom insoles', boost: { stamina: 3, passing: 2 }, desc: 'Stamina +3, Passing +2' },
+  { need: 60, name: "Baz's lucky socks", boost: { setPieces: 3, vision: 2 }, desc: 'Set Pieces +3, Vision +2' }
+];
+function gearBoost(stat) {
+  const kit = (saveData.relationshipStats && saveData.relationshipStats.kit) || 0;
+  let v = 0;
+  for (const g of GEAR) if (kit >= g.need && g.boost[stat]) v += g.boost[stat];
+  return v;
+}
+function gearSummary() {
+  const kit = saveData.relationshipStats.kit || 0;
+  const have = GEAR.filter(g => kit >= g.need), next = GEAR.find(g => kit < g.need);
+  return `Gear: ${have.length}/${GEAR.length} unlocked${have.length ? ' (' + have[have.length - 1].name + ')' : ''}.${next ? ' Next: ' + next.name + ' at Kit ' + next.need + '.' : ''}`;
+}
+
+// ---------- Helpers ----------
+const pickRand = (arr) => arr[Math.floor(Math.random() * arr.length)];
+function questFxText(fx) {
+  const parts = [];
+  for (const k in (fx.rel || {})) if (fx.rel[k]) parts.push(`${TRACK_NAME[k]} ${fx.rel[k] > 0 ? '+' : ''}${fx.rel[k]}`);
+  if (fx.buzz) parts.push(`Buzz ${fx.buzz > 0 ? '+' : ''}${fx.buzz}`);
+  if (fx.money) parts.push(`${fx.money > 0 ? '+' : '-'}\u00a3${Math.abs(fx.money)}`);
+  if (fx.stam) parts.push(`Stamina ${fx.stam > 0 ? '+' : ''}${fx.stam}`);
+  if (fx.hours) parts.push(`${fx.hours}h`);
+  return parts.join('  \u2022  ');
+}
+function applyFx(fx) {
+  if (fx.hours) advanceTime(fx.hours);
+  for (const k in (fx.rel || {})) saveData.relationshipStats[k] = Math.max(0, (saveData.relationshipStats[k] || 0) + fx.rel[k]);
+  if (fx.buzz) saveData.buzz = Math.max(0, saveData.buzz + fx.buzz);
+  if (fx.money) saveData.money = Math.max(0, saveData.money + fx.money);
+  if (fx.stam) saveData.stamina = Math.max(0, Math.min(100, saveData.stamina + fx.stam));
+  saveGame();
+  return questFxText(fx);
+}
+function questRewardText(d) {
+  return questFxText({ rel: { [NPC_TRACK[d.giver]]: d.rel || 0 }, money: d.money, stam: d.stam, hours: d.hours });
+}
+function mergeFx(a, b) {
+  const out = { rel: { ...(a.rel || {}) }, buzz: (a.buzz || 0) + (b.buzz || 0), money: (a.money || 0) + (b.money || 0), stam: a.stam || 0, hours: a.hours || 0 };
+  for (const k in (b.rel || {})) out.rel[k] = (out.rel[k] || 0) + b.rel[k];
+  return out;
+}
+function questPlace(id) { return `${NPC_SHORT[id]} at ${NPC_PLACE[id]}`; }
+
+// ---------- Weekly offers ----------
+function arcAvailable(giver) {
+  for (const id in ARCS) {
+    const a = ARCS[id];
+    if (a.giver !== giver) continue;
+    const st = (saveData.arcs && saveData.arcs[id]) || { step: 0, next: 0 };
+    if (st.step < a.steps.length && saveData.week >= a.start && saveData.week >= st.next) return a.steps[st.step];
+  }
+  return null;
+}
+function questWeekly() {
+  saveData.questWeek = saveData.week;
+  saveData.weekQuest = {};
+  const hist = saveData.questHistory || [];
+  for (const g of QUEST_GIVERS) {
+    const arc = arcAvailable(g);
+    if (arc) { saveData.weekQuest[g] = arc; continue; }
+    if (Math.random() < 0.8) {
+      const pool = Object.keys(QUESTS).filter(id => QUESTS[id].giver === g && !QUESTS[id].arc && !hist.slice(-6).includes(id));
+      if (pool.length) saveData.weekQuest[g] = pickRand(pool);
+    }
+  }
+  const all = Object.keys(QUESTS).filter(id => !QUESTS[id].arc && QUESTS[id].kind !== 'dilemma' && !hist.slice(-6).includes(id));
+  const jobs = [];
+  while (jobs.length < 3 && all.length) jobs.push({ id: all.splice(Math.floor(Math.random() * all.length), 1)[0], taken: false });
+  saveData.boardJobs = jobs;
+  saveGame();
+}
+function ensureQuestWeek() { if (saveData.questWeek !== saveData.week) questWeekly(); }
+
+// ---------- Starting, tracking and finishing a quest ----------
+function questHint(q) {
+  const d = QUESTS[q.id];
+  if (d.kind === 'courier') return `Take the ${d.item} to ${questPlace(d.to)}.`;
+  if (d.kind === 'hunt') return q.stage === 'return' ? `You have the ${d.item}. Take it back to ${questPlace(d.giver)}.` : `Find the ${d.item}. Look for a glint near ${HUNT_SPOTS[q.spot].label}.`;
+  if (d.kind === 'find') return `Find ${WANDER_DESC[q.target].d}, somewhere ${AREA_TEXT[WANDER_DESC[q.target].area]}. Tap them.`;
+  if (d.kind === 'chain') return d.steps[q.step].ask + ` (${questPlace(d.steps[q.step].to)})`;
+  return 'Finish what you started.';
+}
+function questChipText() {
+  const q = saveData.quest; if (!q) return '';
+  const d = QUESTS[q.id];
+  return `JOB: ${d.title}`;
+}
+function startQuest(id) {
+  const d = QUESTS[id];
+  const q = { id, stage: 'go', step: 0 };
+  if (d.kind === 'hunt') q.spot = Math.floor(Math.random() * HUNT_SPOTS.length);
+  if (d.kind === 'find') q.target = d.target || pickRand(Object.keys(WANDER_DESC));
+  saveData.quest = q; saveGame();
+  return q;
+}
+function acceptQuest(qid, fromBoard) {
+  const d = QUESTS[qid];
+  if (saveData.quest) { closeDialogue(); openDialogue('agent', 'The Agent', ['You already have a job on. Finish it, or drop it from the JOB strip at the top.']); return; }
+  if (!hasTimeFor(d.hours)) { closeDialogue(); openDialogue('agent', 'The Agent', notEnoughTimeLines(d.hours)); return; }
+  if (saveData.weekQuest) saveData.weekQuest[d.giver] = null;
+  if (fromBoard !== undefined && saveData.boardJobs[fromBoard]) saveData.boardJobs[fromBoard].taken = true;
+  closeDialogue();
+  if (d.kind === 'game') { startMini(d.game, qid); return; }
+  const q = startQuest(qid);
+  const lines = [];
+  if (d.kind === 'courier') lines.push(d.handLine || 'Here you go.');
+  lines.push(questHint(q));
+  openDialogue(fromBoard !== undefined ? 'agent' : d.giver, fromBoard !== undefined ? 'Job taken' : NPC_SHORT[d.giver].replace('the ', 'The '), lines);
+  saveGame();
+}
+function dropQuest() { saveData.quest = null; saveGame(); closeDialogue(); }
+function questFinish(speaker, lines, mult) {
+  const q = saveData.quest, d = QUESTS[q.id];
+  const m = mult === undefined ? 1 : mult;
+  let fx = { hours: d.hours, stam: d.stam, rel: { [NPC_TRACK[d.giver]]: Math.max(1, Math.round((d.rel || 1) * m)) }, money: Math.round((d.money || 0) * (0.5 + m / 2)), buzz: 0 };
+  if (d.kind === 'courier' && d.to !== d.giver) fx.rel[NPC_TRACK[d.to]] = 1;
+  const extra = [];
+  if (d.arc) {
+    const a = ARCS[d.arc], st = saveData.arcs[d.arc] || (saveData.arcs[d.arc] = { step: 0, next: 0 });
+    st.step++; st.next = saveData.week + 1;
+    if (st.step >= a.steps.length) { fx = mergeFx(fx, a.final); extra.push(a.text); }
+    else extra.push('The next part of this story comes next week.');
+  }
+  saveData.quest = null;
+  saveData.questHistory = (saveData.questHistory || []).concat(q.id).slice(-12);
+  saveData.questsDone = (saveData.questsDone || 0) + 1;
+  const sum = applyFx(fx);
+  openDialogue(speaker, NPC_DISPLAY_NAME[speaker] || 'Them', [...lines, ...extra, sum]);
+}
+// called first on every talkTo(); returns true if the quest consumed the conversation
+function questOnTalk(id) {
+  const q = saveData.quest; if (!q || q.stage === 'game') return false;
+  const d = QUESTS[q.id];
+  if (d.kind === 'courier' && id === d.to) { questFinish(id, d.deliver); return true; }
+  if (d.kind === 'hunt' && q.stage === 'return' && id === d.giver) { questFinish(id, d.done); return true; }
+  if (d.kind === 'chain' && d.steps[q.step].to === id) {
+    const st = d.steps[q.step];
+    if (q.step >= d.steps.length - 1) { questFinish(id, [...st.reply, ...d.done]); return true; }
+    q.step++; saveGame();
+    openDialogue(id, NPC_DISPLAY_NAME[id], [...st.reply, `Next: ${d.steps[q.step].ask} (${questPlace(d.steps[q.step].to)})`]);
+    return true;
+  }
+  if (id === d.giver) {
+    const t = d.kind === 'hunt' ? "Still looking for it? Keep your eyes peeled for a glint around the grounds." : d.kind === 'courier' ? `Have you taken that ${d.item} over yet?` : 'Still on it? No rush, but I am counting on you.';
+    openDialogue(id, NPC_DISPLAY_NAME[id], [t, questHint(q)]);
+    return true;
+  }
+  return false;
+}
+function questOffer(id, name) {
+  if (saveData.quest) return false;
+  if (!saveData.introDone) return false;
+  ensureQuestWeek();
+  const qid = saveData.weekQuest && saveData.weekQuest[id];
+  if (!qid) return false;
+  const d = QUESTS[qid];
+  if (!hasTimeFor(d.hours)) { openDialogue('agent', 'The Agent', notEnoughTimeLines(d.hours)); return true; }
+  if (d.kind === 'dilemma') openDialogue(id, name, d.offer, { taskDef: { type: 'dilemma', qid, options: d.options, hours: d.hours, stam: d.stam, giver: d.giver } });
+  else openDialogue(id, name, d.offer, { taskDef: { type: 'acceptQuest', qid } });
+  return true;
+}
+function resolveDilemma(i) {
+  const t = dialogue.taskDef, opt = t.options[i];
+  const fx = { ...opt.fx, hours: t.hours || 0, stam: t.stam || 0 };
+  if (t.qid && saveData.weekQuest) saveData.weekQuest[t.giver] = null;
+  if (t.qid) { saveData.questHistory = (saveData.questHistory || []).concat(t.qid).slice(-12); saveData.questsDone = (saveData.questsDone || 0) + 1; }
+  const sum = applyFx(fx);
+  dialogue.lines = [opt.result, sum]; dialogue.lineIndex = 0; dialogue.taskDef = null; dialogue.showTask = false;
+}
+function openQuestInfo() {
+  const q = saveData.quest; if (!q) return;
+  const d = QUESTS[q.id];
+  openDialogue('agent', `Job: ${d.title}`, [d.blurb || d.title, q.stage === 'game' ? 'Finish the game you started.' : questHint(q)], { taskDef: { type: 'questInfo' } });
+}
+// taps on the hub scene itself: glints (hunt) and wanderers (find)
+function questHubTap(x, y) {
+  const q = saveData.quest; if (!q) return false;
+  const d = QUESTS[q.id];
+  if (d.kind === 'hunt' && q.stage === 'go') {
+    const s = HUNT_SPOTS[q.spot];
+    if (s.area === hubArea && Math.hypot(x - s.x, y - s.y) < 32) {
+      q.stage = 'return'; saveGame();
+      openDialogue('lookaround', 'You found something!', [`The ${d.item}! Now take it back to ${questPlace(d.giver)}.`]);
+      return true;
+    }
+  }
+  if (d.kind === 'find') {
+    for (const w of (hubWanderers[hubArea] || [])) {
+      if (!WANDER_DESC[w.name] || Math.abs(x - w.x) > 32 || y < w.y - 66 || y > w.y + 8) continue;
+      if (w.name === q.target) {
+        questFinish(null, [d.foundLine(WANDER_DESC[w.name].name)]);
+        // questFinish opened the dialogue with the giver id; swap to the wanderer's name
+        if (dialogue) { dialogue.npcId = 'wanderer'; dialogue.name = WANDER_DESC[w.name].name; }
+      } else {
+        openDialogue('wanderer', WANDER_DESC[w.name].name, ["Sorry, I think you've got the wrong person. I'm just out for a stroll."]);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+function drawQuestGlint() {
+  const q = saveData.quest; if (!q) return;
+  const d = QUESTS[q.id];
+  if (d.kind !== 'hunt' || q.stage !== 'go') return;
+  const s = HUNT_SPOTS[q.spot];
+  if (s.area !== hubArea) return;
+  const t = performance.now() / 1000, r = 5 + Math.sin(t * 4) * 2.5;
+  ctx.save();
+  ctx.translate(s.x, s.y);
+  ctx.fillStyle = '#ffe680';
+  ctx.beginPath(); ctx.moveTo(0, -r * 1.6); ctx.lineTo(r * 0.35, -r * 0.35); ctx.lineTo(r * 1.6, 0); ctx.lineTo(r * 0.35, r * 0.35); ctx.lineTo(0, r * 1.6); ctx.lineTo(-r * 0.35, r * 0.35); ctx.lineTo(-r * 1.6, 0); ctx.lineTo(-r * 0.35, -r * 0.35); ctx.closePath(); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.fillRect(-1, -1, 3, 3);
+  ctx.restore();
+}
+
+// ---------- Encounters: small random moments after you spend hub time ----------
+const ENCOUNTERS = [
+  { who: 'A fan', text: "A fan wants a selfie with you. Her phone is already out.", options: [
+    { label: 'Smile for the camera', fx: { rel: { fans: 1 }, buzz: 1 }, result: "She is delighted. It will be on the supporters' page by tea time." },
+    { label: 'Sorry, I am in a rush', fx: { rel: { fans: -1 } }, result: 'She shrugs. Oh well.' }] },
+  { who: 'A rival fan', text: "A rival fan leans over the fence and mutters something about your last game.", options: [
+    { label: 'Ignore it', fx: { buzz: 0, rel: { manager: 1 } }, result: 'The Gaffer happens to see you walk away. He nods.' },
+    { label: 'Fire back', fx: { buzz: 2, rel: { manager: -1 } }, result: 'The crowd laughs. The Gaffer is less impressed.' }] },
+  { who: 'A man with a clipboard', text: "A man with a clipboard is watching you from the path. Could be a scout.", options: [
+    { label: 'Play it cool', fx: { buzz: 2 }, result: 'He scribbles something down and leaves. Nice.' },
+    { label: 'Show off', fx: { buzz: 3, stam: -5 }, result: 'A flashy turn. He definitely noticed, and you are a bit out of breath.' }] },
+  { who: 'A young fan', text: 'A kid in a replica shirt asks you to sign her ball.', options: [
+    { label: 'Sign it', fx: { rel: { fans: 1 } }, result: 'She runs off, beaming.' },
+    { label: 'Sign it and give her a ball', fx: { rel: { fans: 2 }, money: -5 }, result: 'She tells everyone at school. Sheila will hear about this.' }] },
+  { who: 'A local reporter', text: 'A reporter from the local paper holds out a microphone.', options: [
+    { label: 'Have a chat', fx: { buzz: 3, stam: -3 }, result: "You're in Friday's paper, page seven." },
+    { label: 'No comment', fx: { rel: { manager: 1 } }, result: 'The Gaffer likes a quiet player. He hears about it.' }] },
+  { who: 'A stray dog', text: 'A stray dog has run off with a training ball and is heading for the bushes.', options: [
+    { label: 'Chase it', fx: { stam: -6, rel: { teammates: 2 } }, result: 'You get the ball back, and the lads on the pitch saw the whole thing. They are in stitches.' },
+    { label: 'Let it go', fx: {}, result: 'The dog has a lovely afternoon. Deano will want a new ball.' }] },
+  { who: 'A teammate', text: 'A couple of the lads are winding each other up on the path and beckon you over.', options: [
+    { label: 'Join in', fx: { rel: { teammates: 2 }, stam: -3 }, result: 'Banter all round. You are one of the lads.' },
+    { label: 'Head down, keep walking', fx: { rel: { manager: 1 } }, result: 'Sensible. The Gaffer likes professionals.' }] },
+  { who: 'A tenner on the floor', text: 'There is a ten pound note on the path. Nobody else is around.', options: [
+    { label: 'Hand it in', fx: { rel: { manager: 1 } }, result: 'The Gaffer is pleased with your honesty.' },
+    { label: 'Pocket it', fx: { money: 10, rel: { manager: -1 } }, result: 'Easy money. Somebody sees, though.' }] }
+];
+function maybeEncounter(hours) {
+  if (!saveData.introDone || saveData.encounterPending) return;
+  if (Math.random() < Math.min(0.5, 0.14 * hours)) { saveData.encounterPending = true; }
+}
+function openEncounter() {
+  const e = pickRand(ENCOUNTERS);
+  saveData.encounterPending = false; saveGame();
+  openDialogue('encounter', e.who, [e.text], { taskDef: { type: 'dilemma', options: e.options, hours: 0, stam: 0, encounter: true } });
+}
+
+// ---------- Noticeboard ----------
+let boardOpen = false;
+const BOARD_POS = { area: 1, x: 50, base: 412 };
+function drawBoardProp(cx, base, fresh) {
+  const w = 66, h = 52, x = cx - w / 2, y = base - h - 16;
+  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.fillRect(x + 4, base - 3, w - 6, 4);
+  ctx.fillStyle = '#4a3220'; ctx.fillRect(x + 8, base - 18, 6, 18); ctx.fillRect(x + w - 14, base - 18, 6, 18);
+  ctx.fillStyle = '#2b1d12'; ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+  ctx.fillStyle = '#7a5530'; ctx.fillRect(x, y, w, h);
+  ctx.fillStyle = '#c8a56a'; ctx.fillRect(x + 4, y + 4, w - 8, h - 8);
+  const notes = [[8, 8, 18, 16, '#f4f0e0'], [30, 7, 14, 14, '#ffe27a'], [46, 9, 12, 18, '#f4f0e0'], [10, 28, 16, 14, '#9fd6ff'], [30, 26, 20, 16, '#f4f0e0']];
+  for (const [nx, ny, nw, nh, col] of notes) { ctx.fillStyle = col; ctx.fillRect(x + nx, y + ny, nw, nh); ctx.fillStyle = '#c0392b'; ctx.fillRect(x + nx + nw / 2 - 1, y + ny + 1, 3, 3); ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(x + nx + 3, y + ny + 7, nw - 6, 1); ctx.fillRect(x + nx + 3, y + ny + 10, nw - 8, 1); }
+  if (fresh) {
+    const bob = Math.sin(performance.now() / 260) * 2;
+    ctx.fillStyle = '#F49600'; ctx.beginPath(); ctx.arc(x + w - 2, y - 6 + bob, 9, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke(); ctx.lineWidth = 1;
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText('!', x + w - 2, y - 5 + bob);
+  }
+}
+function boardFresh() { return !saveData.quest && (saveData.boardJobs || []).some(j => !j.taken); }
+function boardTake(i) {
+  const j = saveData.boardJobs[i]; if (!j || j.taken) return;
+  const d = QUESTS[j.id];
+  if (saveData.quest) return;
+  if (!hasTimeFor(d.hours)) { boardOpen = false; openDialogue('agent', 'The Agent', notEnoughTimeLines(d.hours)); return; }
+  boardOpen = false;
+  acceptQuest(j.id, i);
+}
+function renderBoard() {
+  ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const bx = 10, by = 80, bw = 340, bh = 520;
+  ctx.fillStyle = '#6b4a2a'; ctx.fillRect(bx, by, bw, bh);
+  ctx.fillStyle = '#c8a56a'; ctx.fillRect(bx + 8, by + 8, bw - 16, bh - 16);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#3a2614'; ctx.font = 'bold 16px monospace'; ctx.fillText('CLUB NOTICEBOARD', canvas.width / 2, by + 28);
+  ctx.font = '12px monospace'; ctx.fillStyle = '#5a3d22';
+  ctx.fillText(saveData.quest ? 'Finish your current job first.' : 'Take one job at a time. New ones next week.', canvas.width / 2, by + 48);
+  ctx.textAlign = 'left';
+  (saveData.boardJobs || []).forEach((j, i) => {
+    const d = QUESTS[j.id], y = by + 64 + i * 130;
+    ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+    ctx.fillStyle = j.taken ? '#d9d2bd' : '#f6f1de'; ctx.fillRect(bx + 18, y, bw - 36, 120);
+    ctx.fillStyle = '#c0392b'; ctx.fillRect(bx + bw / 2 - 3, y + 3, 6, 6);
+    ctx.fillStyle = '#2b1d12'; ctx.font = 'bold 14px monospace'; ctx.fillText(d.title, bx + 28, y + 20);
+    ctx.font = '12px monospace'; ctx.fillStyle = '#4a3a2a';
+    wrapAndDraw(d.blurb || '', bx + 28, y + 38, bw - 62, 14);
+    ctx.font = '12px monospace'; ctx.fillStyle = '#6a4a1a';
+    ctx.textAlign = 'left';
+    wrapAndDraw(`From ${NPC_SHORT[d.giver]}: ${questRewardText(d)}`, bx + 28, y + 72, bw - 62, 14);
+    if (j.taken) { ctx.textAlign = 'left'; ctx.fillStyle = '#7a6a4a'; ctx.fillText('Taken', bx + 28, y + 104); }
+    else if (!saveData.quest) drawButton(bx + bw - 138, y + 92, 110, 24, 'Take job', () => boardTake(i), '#4a6a3a', 13);
+  });
+  drawButton(canvas.width / 2 - 60, by + bh - 40, 120, 30, 'Close', () => { boardOpen = false; }, '#5c2e2e', 13);
+}
+
+// ---------- Mini-games ----------
+let miniState = null;
+const MINI_TITLE = { keepy: 'Keepy-uppies', tactics: 'Tactics board', kitmatch: 'Shirt numbers', penalty: 'Penalty shootout' };
+const MINI_HELP = { keepy: 'Tap as the ball drops to your feet. 10 keepy-uppies, 3 misses and you are out.', tactics: 'Watch the pattern, then tap it back. 4 rounds, each a step longer.', kitmatch: 'Flip two shirts at a time to match the numbers. You get 8 tries.', penalty: 'Tap when the marker is in the green. 5 penalties.' };
+function startMini(kind, qid) {
+  saveData.quest = { id: qid, stage: 'game' }; saveGame();
+  miniState = MINI[kind].init(); if (MINI[kind].newShot) MINI[kind].newShot(miniState); miniState.kind = kind; miniState.qid = qid; miniState.started = false; miniState.last = performance.now();
+  goToScene('MINIGAME');
+}
+function miniEnd(m, score) { m.done = true; m.score = Math.max(0, Math.min(1, score)); }
+function miniFinish() {
+  const m = miniState; miniState = null;
+  const d = QUESTS[m.qid];
+  goToScene('HUB');
+  if (!saveData.quest) return;
+  questFinish(d.giver, d.done || ['Well done.'], 0.5 + m.score);
+}
+function miniLeave() { miniState = null; saveData.quest = null; saveGame(); goToScene('HUB'); }
+function miniPointer(e) {
+  if (currentScene !== 'MINIGAME' || !miniState || miniState.done) return;
+  const rect = canvas.getBoundingClientRect();
+  const p = e.touches ? e.touches[0] : e;
+  const x = (p.clientX - rect.left) * canvas.width / rect.width, y = (p.clientY - rect.top) * canvas.height / rect.height;
+  if (y > 560) return; // leave button area
+  e.preventDefault();
+  if (!miniState.started) { miniState.started = true; return; }
+  MINI[miniState.kind].tap(miniState, x, y);
+}
+canvas.addEventListener('touchstart', miniPointer, { passive: false });
+canvas.addEventListener('mousedown', miniPointer);
+function miniBall(x, y, r) {
+  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(x, y + r + 2, r, r * 0.4, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#222'; ctx.lineWidth = 1.5; ctx.stroke();
+  ctx.fillStyle = '#222'; ctx.beginPath(); ctx.arc(x, y, r * 0.38, 0, Math.PI * 2); ctx.fill();
+}
+const MINI = {
+  keepy: {
+    init: () => ({ y: 190, vy: 0, hits: 0, strikes: 0, target: 10, wait: 0.6, msg: '', msgT: 0 }),
+    tap(m) {
+      if (m.wait > 0 || m.vy < 0) return;
+      if (m.y >= 380 && m.y <= 445) { m.hits++; m.vy = -(540 + m.hits * 14); m.msg = 'Nice!'; m.msgT = 0.5; if (m.hits >= m.target) miniEnd(m, 1); }
+      else if (m.y < 380) this.strike(m, 'Too early!');
+    },
+    strike(m, msg) { m.strikes++; m.msg = msg; m.msgT = 0.8; m.y = 190; m.vy = 0; m.wait = 0.7; if (m.strikes >= 3) miniEnd(m, m.hits / m.target); },
+    draw(m, dt) {
+      ctx.fillStyle = '#2e7d32'; ctx.fillRect(0, 100, 360, 520);
+      for (let y = 100, i = 0; y < 620; y += 40, i++) { ctx.fillStyle = i % 2 ? '#2a7530' : '#348038'; ctx.fillRect(0, y, 360, 40); }
+      if (!m.done && m.started) {
+        m.msgT -= dt;
+        if (m.wait > 0) m.wait -= dt;
+        else { m.vy += 900 * dt; m.y += m.vy * dt; if (m.y > 470) this.strike(m, 'Dropped it!'); }
+      }
+      const im = chFrame('player', 'down', 0); if (im) drawChImg(im, 132, 384, 96, 96);
+      ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.setLineDash([6, 6]); ctx.strokeRect(100, 380, 160, 65); ctx.setLineDash([]);
+      miniBall(180, m.y, 10);
+      ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 16px monospace';
+      ctx.fillText(`Keepy-uppies: ${m.hits}/${m.target}`, 180, 130);
+      ctx.font = '14px monospace'; ctx.fillStyle = '#ffd766'; ctx.fillText('Misses: ' + '\u25cf'.repeat(m.strikes) + '\u25cb'.repeat(3 - m.strikes), 180, 154);
+      if (m.msgT > 0) { ctx.fillStyle = '#fff'; ctx.font = 'bold 16px monospace'; ctx.fillText(m.msg, 180, 300); }
+    },
+    result: (m) => `${m.hits} keepy-uppies out of ${m.target}.`
+  },
+  tactics: {
+    pads: [{ x: 180, y: 220, c: '#d94a4a' }, { x: 290, y: 330, c: '#4a8ad9' }, { x: 180, y: 440, c: '#4ad97a' }, { x: 70, y: 330, c: '#d9c94a' }],
+    init() { const m = { round: 0, seq: [], idx: 0, lit: -1, t: 0.8, phase: 'show', gap: false, flash: -1, flashT: 0 }; this.newRound(m); return m; },
+    newRound(m) { const n = m.round + 3; m.seq = Array.from({ length: n }, () => Math.floor(Math.random() * 4)); m.idx = 0; m.phase = 'show'; m.lit = -1; m.t = 0.8; m.gap = false; },
+    tap(m, x, y) {
+      if (m.phase !== 'input') return;
+      const i = this.pads.findIndex(p => Math.hypot(x - p.x, y - p.y) < 46);
+      if (i < 0) return;
+      m.flash = i; m.flashT = 0.2;
+      if (i === m.seq[m.idx]) {
+        m.idx++;
+        if (m.idx >= m.seq.length) { m.round++; if (m.round >= 4) miniEnd(m, 1); else { m.phase = 'between'; m.t = 0.8; } }
+      } else miniEnd(m, m.round / 4);
+    },
+    draw(m, dt) {
+      ctx.fillStyle = '#1e5a2a'; ctx.fillRect(0, 100, 360, 520);
+      ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.strokeRect(30, 170, 300, 340); ctx.beginPath(); ctx.moveTo(30, 340); ctx.lineTo(330, 340); ctx.stroke();
+      ctx.beginPath(); ctx.arc(180, 340, 50, 0, Math.PI * 2); ctx.stroke();
+      if (!m.done && m.started) {
+        m.flashT -= dt;
+        if (m.phase === 'show') {
+          m.t -= dt;
+          if (m.t <= 0) {
+            if (m.lit >= 0) { m.lit = -1; m.idx++; m.t = 0.25; if (m.idx >= m.seq.length) { m.phase = 'input'; m.idx = 0; } }
+            else { m.lit = m.seq[m.idx]; m.t = 0.55; }
+          }
+        } else if (m.phase === 'between') { m.t -= dt; if (m.t <= 0) this.newRound(m); }
+      }
+      this.pads.forEach((p, i) => {
+        const on = m.lit === i || (m.flashT > 0 && m.flash === i);
+        ctx.globalAlpha = on ? 1 : 0.4; ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, 40, 0, Math.PI * 2); ctx.fill();
+        ctx.globalAlpha = 1; ctx.strokeStyle = on ? '#fff' : '#222'; ctx.lineWidth = 3; ctx.stroke();
+      });
+      ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 16px monospace';
+      ctx.fillText(`Round ${Math.min(m.round + 1, 4)}/4`, 180, 130);
+      ctx.font = '14px monospace'; ctx.fillStyle = '#ffd766';
+      ctx.fillText(m.phase === 'show' ? 'Watch the pattern...' : m.phase === 'input' ? 'Your turn!' : 'Nice. Next one...', 180, 154);
+    },
+    result: (m) => `${m.round} of 4 patterns copied.`
+  },
+  kitmatch: {
+    init() {
+      const v = [7, 7, 9, 9, 10, 10, 11, 11]; for (let i = v.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [v[i], v[j]] = [v[j], v[i]]; }
+      return { v, up: [], matched: [], first: -1, lock: 0, tries: 0, limit: 8 };
+    },
+    rect: (i) => ({ x: 24 + (i % 4) * 78, y: 230 + Math.floor(i / 4) * 120, w: 70, h: 100 }),
+    tap(m, x, y) {
+      if (m.lock > 0) return;
+      for (let i = 0; i < 8; i++) {
+        const r = this.rect(i);
+        if (x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h) continue;
+        if (m.matched.includes(i) || m.up.includes(i)) return;
+        m.up.push(i);
+        if (m.first < 0) m.first = i;
+        else {
+          m.tries++;
+          if (m.v[m.first] === m.v[i]) { m.matched.push(m.first, i); m.up = []; m.first = -1; if (m.matched.length === 8) miniEnd(m, 1); else if (m.tries >= m.limit) miniEnd(m, m.matched.length / 8); }
+          else { m.lock = 0.8; if (m.tries >= m.limit) m.endAfter = true; }
+        }
+        return;
+      }
+    },
+    draw(m, dt) {
+      ctx.fillStyle = '#3b3f4a'; ctx.fillRect(0, 100, 360, 520);
+      if (!m.done && m.lock > 0) { m.lock -= dt; if (m.lock <= 0) { m.up = []; m.first = -1; if (m.endAfter) miniEnd(m, m.matched.length / 8); } }
+      for (let i = 0; i < 8; i++) {
+        const r = this.rect(i), show = m.up.includes(i) || m.matched.includes(i);
+        ctx.fillStyle = show ? (m.matched.includes(i) ? '#3a7d4a' : '#d94a4a') : '#2a3a6a'; ctx.fillRect(r.x, r.y, r.w, r.h);
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(r.x, r.y, r.w, r.h);
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillStyle = '#fff';
+        if (show) { ctx.font = 'bold 34px monospace'; ctx.fillText(String(m.v[i]), r.x + r.w / 2, r.y + r.h / 2); }
+        else { ctx.font = 'bold 28px monospace'; ctx.fillStyle = '#7a8ac0'; ctx.fillText('?', r.x + r.w / 2, r.y + r.h / 2); }
+      }
+      ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 16px monospace'; ctx.fillText(`Tries: ${m.tries}/${m.limit}`, 180, 140);
+      ctx.font = '14px monospace'; ctx.fillStyle = '#ffd766'; ctx.fillText(`Pairs matched: ${m.matched.length / 2}/4`, 180, 164);
+    },
+    result: (m) => `${m.matched.length / 2} of 4 pairs matched.`
+  },
+  penalty: {
+    init: () => ({ shot: 0, goals: 0, meterT: 0, dir: 1, zoneLo: 0.4, zoneW: 0.22, phase: 'aim', t: 0, ok: false, ballX: 180, keeperDir: 1 }),
+    newShot(m) { m.zoneW = 0.2; m.zoneLo = 0.1 + Math.random() * 0.6; m.phase = 'aim'; m.meterT = 0; m.dir = 1; },
+    tap(m) {
+      if (m.phase !== 'aim') return;
+      m.ok = m.meterT >= m.zoneLo && m.meterT <= m.zoneLo + m.zoneW;
+      m.ballX = 100 + m.meterT * 160; m.keeperDir = m.ok ? (m.ballX < 180 ? 1 : -1) : (m.ballX < 180 ? -1 : 1);
+      if (m.ok) m.goals++;
+      m.phase = 'shot'; m.t = 0;
+    },
+    draw(m, dt) {
+      ctx.fillStyle = '#2e7d32'; ctx.fillRect(0, 100, 360, 520);
+      for (let y = 100, i = 0; y < 620; y += 40, i++) { ctx.fillStyle = i % 2 ? '#2a7530' : '#348038'; ctx.fillRect(0, y, 360, 40); }
+      const goal = loadSprite('fk_goal', 'art/train/goal.png');
+      if (imgOk(goal)) ctx.drawImage(goal, 60, 170, 240, 150);
+      if (!m.done && m.started) {
+        if (m.phase === 'aim') { m.meterT += (dt / 0.9) * m.dir; if (m.meterT >= 1) { m.meterT = 1; m.dir = -1; } if (m.meterT <= 0) { m.meterT = 0; m.dir = 1; } }
+        else { m.t += dt; if (m.t > 1.3) { m.shot++; if (m.shot >= 5) miniEnd(m, m.goals / 5); else this.newShot(m); } }
+      }
+      const p = m.phase === 'shot' ? Math.min(1, m.t / 0.25) : null;
+      drawKeeper(180, 320, m.phase === 'shot' ? m.keeperDir : 1, m.phase === 'shot' ? Math.min(1, m.t / 0.5) : null);
+      let bx = 180, by = 470;
+      if (m.phase === 'shot') { bx = 180 + (m.ballX - 180) * p; by = 470 - 190 * p; if (!m.ok) { by -= 8 * p; } }
+      miniBall(bx, by, 9);
+      // meter
+      if (!m.done) {
+        ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(30, 520, 300, 22);
+        ctx.fillStyle = '#4fbf5f'; ctx.fillRect(30 + m.zoneLo * 300, 520, m.zoneW * 300, 22);
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(30, 520, 300, 22);
+        ctx.fillStyle = '#ffd23f'; ctx.fillRect(30 + m.meterT * 300 - 2, 516, 4, 30);
+      }
+      ctx.textAlign = 'center'; ctx.fillStyle = '#fff'; ctx.font = 'bold 16px monospace';
+      ctx.fillText(`Penalty ${Math.min(m.shot + 1, 5)}/5   Goals: ${m.goals}`, 180, 130);
+      if (m.phase === 'shot' && m.t > 0.3) { ctx.font = 'bold 22px monospace'; ctx.fillStyle = m.ok ? '#8ae08a' : '#e08a8a'; ctx.fillText(m.ok ? 'GOAL!' : 'SAVED!', 180, 360); }
+    },
+    result: (m) => `${m.goals} goals from 5 penalties.`
+  }
+};
+function renderMini() {
+  const m = miniState;
+  if (!m) { goToScene('HUB'); return; }
+  const now = performance.now(), dt = Math.min(0.05, (now - m.last) / 1000); m.last = now;
+  ctx.fillStyle = '#14231a'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  MINI[m.kind].draw(m, dt);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffd766'; ctx.font = 'bold 14px monospace'; ctx.fillText(MINI_TITLE[m.kind], 180, 84);
+  if (!m.started && !m.done) {
+    ctx.fillStyle = 'rgba(0,0,0,0.72)'; ctx.fillRect(20, 220, 320, 170);
+    ctx.fillStyle = '#fff'; ctx.font = '14px monospace';
+    wrapAndDrawCentered(MINI_HELP[m.kind], 180, 262, 290, 18);
+    ctx.fillStyle = '#ffd766'; ctx.font = 'bold 15px monospace'; ctx.fillText('Tap to start', 180, 360);
+  }
+  if (m.done) {
+    ctx.fillStyle = 'rgba(0,0,0,0.78)'; ctx.fillRect(20, 220, 320, 190);
+    ctx.fillStyle = m.score >= 0.75 ? '#8ae08a' : m.score >= 0.4 ? '#ffd766' : '#e08a8a'; ctx.font = 'bold 18px monospace';
+    ctx.fillText(m.score >= 0.75 ? 'Brilliant!' : m.score >= 0.4 ? 'Not bad!' : 'Rough one', 180, 252);
+    ctx.fillStyle = '#fff'; ctx.font = '14px monospace'; ctx.fillText(MINI[m.kind].result(m), 180, 286);
+    ctx.fillStyle = '#cde'; ctx.font = '12px monospace'; ctx.fillText('Better scores earn bigger rewards.', 180, 312);
+    drawButton(100, 340, 160, 40, 'Collect reward', miniFinish, '#4a6a3a', 15);
+  } else {
+    drawButton(110, 585, 140, 32, 'Give up', miniLeave, '#5c2e2e', 13);
+  }
+}
+
 function renderHub() {
   const stage = introStage();
   if (saveData.agentLastStage !== stage && !dialogue && !interiorZoneId) {
@@ -1229,6 +1924,7 @@ function renderHub() {
     if (!dialogue) renderBottomBar();
     return;
   }
+  if (!dialogue && !boardOpen && !pendingConfirm && saveData.encounterPending && introStage() === 'done') openEncounter();
 
   // ---- ground: textured grass, then paths ----
   for (let ty = 0; ty < Math.ceil(canvas.height / 32); ty++) for (let tx = 0; tx < Math.ceil(canvas.width / 32); tx++) {
@@ -1260,6 +1956,11 @@ function renderHub() {
   const decor = HUB_DECOR[hubArea];
   hubBlockRects = [];
   for (const [k, cx, base] of decor) {
+    if (k === 'board') {
+      items.push({ y: base, draw: () => drawBoardProp(cx, base, boardFresh()) });
+      hubBlockRects.push({ x0: cx - 30, x1: cx + 30, y0: base - 14, y1: base });
+      continue;
+    }
     const im = ART[k], bb = PROP_BBOX[k], sc = PROP_SCALE[k];
     if (!imgOk(im)) continue;
     const w = Math.round(im.naturalWidth * sc), h = Math.round(im.naturalHeight * sc);
@@ -1316,6 +2017,8 @@ function renderHub() {
     ctx.fillStyle = '#fff';
     ctx.fillText(label, canvas.width / 2 - 12, 81);
   }
+  drawQuestGlint();
+  if (saveData.quest && !dialogue) drawButton(8, 98, 344, 22, questChipText() + '  (tap for hint)', openQuestInfo, '#2a4a2a', 12);
 
 
   if (!dialogue) {
@@ -1326,10 +2029,13 @@ function renderHub() {
       if (dist < 100) {
         drawButton(door.x - 44, door.y + 70, 88, 30, 'Enter', () => { interiorZoneId = z.id; }, '#222244', 12);
       }
-      const inZone = dist < 100;
+      const inZone = dist < 100 && saveData.activeFetch && !saveData.activeFetch.found;
       if (inZone) {
         drawButton(door.x - 50, door.y + 104, 100, 24, 'Look around', () => lookAround(z.id), '#1a2a1a', 11);
       }
+    }
+    if (hubArea === BOARD_POS.area && Math.hypot(player.x - BOARD_POS.x, player.y - BOARD_POS.base) < 90) {
+      drawButton(BOARD_POS.x - 50, BOARD_POS.base + 8, 110, 28, 'Read board', () => { ensureQuestWeek(); boardOpen = true; }, '#5a3d22', 13);
     }
     renderBottomBar();
   }
@@ -1443,7 +2149,7 @@ function renderBottomBar() {
     () => { menuOpen = !menuOpen; }, menuOpen ? '#5c2e2e' : '#3d3d5c', 16);
   drawButton(8 + bw + gap, y, bw, h, 'Relations', () => {
     const r = saveData.relationshipStats;
-    openDialogue('info', 'Relationships', [`Teammates: ${r.teammates}   Manager: ${r.manager}   Fans: ${r.fans}`]);
+    openDialogue('info', 'Relationships', [`Teammates: ${r.teammates}   Manager: ${r.manager}   Fans: ${r.fans}   Kit: ${r.kit || 0}`, gearSummary()]);
   }, '#3d3d5c', 16);
   drawButton(8 + (bw + gap) * 2, y, bw, h, 'AGENT',
     () => openDialogue('agent', 'The Agent', getAgentLines()), '#553388', 16);
@@ -1523,7 +2229,7 @@ function wrapAndDraw(text, x, y, maxWidth, lineHeight) {
   return yy;
 }
 
-const TRACK_LABEL = { manager: 'Manager', teammates: 'Teammates', fans: 'Fans' };
+const TRACK_LABEL = { manager: 'Manager', teammates: 'Teammates', fans: 'Fans', kit: 'Kit' };
 
 function renderTaskOffer(bx, by, bw, bh, contentTop) {
   const t = dialogue.taskDef;
@@ -1549,6 +2255,16 @@ function renderTaskOffer(bx, by, bw, bh, contentTop) {
     t.options.forEach((opt, i) => {
       drawButton(bx + 15, contentTop + 52 + i * 30, optW, 26, opt, resolveTask, '#2e3d5c', 9);
     });
+  } else if (t.type === 'acceptQuest') {
+    const qd = QUESTS[t.qid];
+    wrapAndDraw(`${qd.title}: ${questRewardText(qd)}`, bx + 10, contentTop, optW, 12);
+    drawButton(bx + 15, contentTop + 34, optW, 30, qd.kind === 'game' ? "Let's go" : 'Sounds good', () => acceptQuest(t.qid), '#2e5d3c', 12);
+  } else if (t.type === 'dilemma') {
+    t.options.forEach((o, i) => drawButton(bx + 15, contentTop + i * 36, optW, 32, o.label, () => resolveDilemma(i), '#2e3d5c', 11));
+    if (!t.encounter) wrapAndDraw(`${questFxText({ hours: t.hours, stam: t.stam })}`, bx + 10, contentTop + t.options.length * 36 + 4, optW, 12);
+  } else if (t.type === 'questInfo') {
+    drawButton(bx + 15, contentTop, optW, 30, 'Keep going', closeDialogue, '#2e5d3c', 12);
+    drawButton(bx + 15, contentTop + 38, optW, 30, 'Drop this job', dropQuest, '#5c2e2e', 12);
   } else if (t.type === 'restChoice') {
     const available = Math.max(0, dayHours() - saveData.hoursUsedToday);
     // only offer rests that fit; any leftover time becomes one "rest of the day" option at the nearest rate
@@ -1569,7 +2285,11 @@ function renderTaskOffer(bx, by, bw, bh, contentTop) {
     });
   }
 
-  if (t.type !== 'restChoice') {
+  if (t.type === 'questInfo') {
+    // buttons above already close the box
+  } else if (t.type === 'dilemma' && t.encounter) {
+    // an encounter has to be answered
+  } else if (t.type !== 'restChoice') {
     drawButton(bx + bw - 90, by + bh - 34, 80, 26, 'Not now', closeDialogue, '#5c2e2e', 9);
   } else {
     drawButton(bx + bw - 90, by + bh - 28, 80, 22, 'Cancel', closeDialogue, '#5c2e2e', 9);
@@ -3797,8 +4517,8 @@ function renderStats() {
   ctx.font = 'bold 11px monospace';
   ctx.fillText('Relationships', 10, y);
   y += 20;
-  for (const key of ['teammates', 'manager', 'fans']) {
-    const val = saveData.relationshipStats[key];
+  for (const key of ['teammates', 'manager', 'fans', 'kit']) {
+    const val = saveData.relationshipStats[key] || 0;
     ctx.fillStyle = '#fff';
     ctx.font = '10px monospace';
     ctx.fillText(key.charAt(0).toUpperCase() + key.slice(1), 10, y + 11);
@@ -4511,6 +5231,7 @@ function render() {
     case 'SEASONEND': renderSeasonEnd(); break;
     case 'PERKS': renderPerks(); break;
     case 'MONEY': renderMoney(); break;
+    case 'MINIGAME': renderMini(); break;
   }
   if (saveData && saveData.seasonEnd && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('SEASONEND');
 
@@ -4534,6 +5255,9 @@ function render() {
   } else if (dialogue) {
     buttons = [];
     renderDialogueBox();
+  } else if (boardOpen && currentScene === 'HUB') {
+    buttons = [];
+    renderBoard();
   }
 
   requestAnimationFrame(render);
