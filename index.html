@@ -1026,6 +1026,44 @@ function introStage() {
   return 'done';
 }
 
+// ---- Ambient people wandering the hub along the paths ----
+const WANDER_CAST = [['fan1', 'fan3', 'mate1', 'opp2'], ['fan2', 'fan4', 'fan5', 'mate2', 'fan6']];
+const WANDER_BAND_Y = 496;
+const WANDER_DESTS = [[40, 496], [110, 496], [180, 496], [244, 496], [320, 496], [110, 330], [244, 450]];
+const hubWanderers = [null, null];
+let wanderLastTick = performance.now();
+function wanderPickRoute(w) {
+  const d = WANDER_DESTS[Math.floor(Math.random() * WANDER_DESTS.length)];
+  const route = [];
+  if (Math.abs(w.y - WANDER_BAND_Y) > 6 && Math.abs(w.x - d[0]) > 6) route.push([w.x, WANDER_BAND_Y]);
+  if (Math.abs(w.x - d[0]) > 6) route.push([d[0], route.length || Math.abs(w.y - WANDER_BAND_Y) <= 6 ? WANDER_BAND_Y : w.y]);
+  route.push([d[0], d[1]]);
+  w.route = route;
+}
+function updateWanderers(area) {
+  const now = performance.now();
+  const dt = Math.min(0.05, (now - wanderLastTick) / 1000);
+  wanderLastTick = now;
+  if (!hubWanderers[area]) {
+    hubWanderers[area] = WANDER_CAST[area].map((name, i) => {
+      const d = WANDER_DESTS[(i * 2 + area) % WANDER_DESTS.length];
+      return { name, x: d[0], y: d[1], dir: 'down', speed: 26 + Math.random() * 16, wait: Math.random() * 3, route: [], t: Math.random() * 6 };
+    });
+  }
+  for (const w of hubWanderers[area]) {
+    w.t += dt;
+    if (w.wait > 0) { w.wait -= dt; w.moving = false; continue; }
+    if (!w.route.length) { wanderPickRoute(w); if (!w.route.length) { w.wait = 2; continue; } }
+    const [tx, ty] = w.route[0];
+    const dx = tx - w.x, dy = ty - w.y, dist = Math.hypot(dx, dy);
+    if (dist < 2) { w.route.shift(); if (!w.route.length) w.wait = 2.5 + Math.random() * 4; continue; }
+    const step = Math.min(dist, w.speed * dt);
+    w.x += dx / dist * step; w.y += dy / dist * step;
+    w.dir = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down');
+    w.moving = true;
+  }
+}
+
 function renderHub() {
   const stage = introStage();
   if (saveData.agentLastStage !== stage && !dialogue && !interiorZoneId) {
@@ -1117,6 +1155,7 @@ function renderHub() {
 
   updatePlayer();
   checkPathTransition();
+  updateWanderers(hubArea);
 
   // ---- characters, sorted by feet so nobody is drawn through anyone ----
   const sprites = [];
@@ -1128,11 +1167,15 @@ function renderHub() {
     const name = { manager: 'manager', teammate: 'deano', fan: 'sheila', kitman: 'baz' }[z.id];
     sprites.push({ y: ny, im: chFrame(name, dir, 0), x: nx });
   }
+  for (const w of (hubWanderers[hubArea] || [])) {
+    const bob = w.moving ? -Math.abs(Math.sin(w.t * 9)) * 3 : 0;
+    sprites.push({ y: w.y, im: chFrame(w.name, w.dir, 0), x: w.x, dy: bob });
+  }
   const moving = Math.hypot(player.tx - player.x, player.ty - player.y) > 2;
   sprites.push({ y: player.y, im: chFrame('player', player.facing, moving ? 1 + (player.animFrame % 6) : 0), x: player.x });
   sprites.sort((a, b) => a.y - b.y);
   for (const sp of sprites) {
-    if (sp.im) drawChImg(sp.im, Math.round(sp.x - 16 * HUB_CS), Math.round(sp.y - 28 * HUB_CS), 32 * HUB_CS, 32 * HUB_CS);
+    if (sp.im) drawChImg(sp.im, Math.round(sp.x - 16 * HUB_CS), Math.round(sp.y - 28 * HUB_CS + (sp.dy || 0)), 32 * HUB_CS, 32 * HUB_CS);
     else { ctx.fillStyle = '#ffe066'; ctx.fillRect(sp.x - 7, sp.y - 14, 14, 14); }
   }
 
@@ -3573,13 +3616,18 @@ function renderMatch() {
     matchState._lastHome = matchState.homeScore;
   }
   drawStadiumBand(STATUS_BAR_H);
-  ctx.fillStyle = 'rgba(10,16,26,0.62)';
-  ctx.fillRect(0, STATUS_BAR_H + 6, canvas.width, matchState ? 80 : 190);
+  // while a header is in the air the ball falls through the top of the screen, so keep the HUD out of the way
+  const hb = (matchState && !matchState.finished) ? matchCurrentBeat() : null;
+  const hideHud = !!(hb && hb.kind === 'event' && hb.type === 'header');
+  if (!hideHud) {
+    ctx.fillStyle = 'rgba(10,16,26,0.62)';
+    ctx.fillRect(0, STATUS_BAR_H + 6, canvas.width, matchState ? 80 : 190);
+  }
   ctx.fillStyle = '#fff';
   ctx.font = '13px monospace';
   ctx.textAlign = 'center';
   ctx.font = 'bold 14px monospace';
-  ctx.fillText(`${saveData.club}  |  ${matchVenue().layout === 'a' ? 'Home ground' : 'Away day'}`, canvas.width / 2, 92);
+  if (!hideHud) ctx.fillText(`${saveData.club}  |  ${matchVenue().layout === 'a' ? 'Home ground' : 'Away day'}`, canvas.width / 2, 92);
 
   if (!matchState) {
     const status = getSelectionStatus();
@@ -3612,8 +3660,10 @@ function renderMatch() {
 
   const m = matchState;
   ctx.font = '11px monospace';
-  ctx.fillText(`${m.minutesPlayed}'  ${saveData.club} ${m.homeScore} - ${m.awayScore} ${m.opponentName || 'Opposition'}`, canvas.width / 2, 116);
-  ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 136);
+  if (!hideHud) {
+    ctx.fillText(`${m.minutesPlayed}'  ${saveData.club} ${m.homeScore} - ${m.awayScore} ${m.opponentName || 'Opposition'}`, canvas.width / 2, 116);
+    ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 136);
+  }
 
   if (m.finished) {
     ctx.font = 'bold 15px monospace';
@@ -3798,7 +3848,7 @@ function renderMatch() {
     drawMatchPitch(s.pitchVariant, 150, 340);
     ctx.font = '12px monospace';
     ctx.fillStyle = '#fff';
-    ctx.fillText(s.phase === 'intro' ? (saveData.playerName ? `${getPlayerName()} is on the ball in midfield...` : "You're on the ball in midfield...") : "Tap PASS when your target's lit up!", canvas.width / 2, 172);
+    if (!s.resolved) ctx.fillText(s.phase === 'intro' ? (saveData.playerName ? `${getPlayerName()} is on the ball in midfield...` : "You're on the ball in midfield...") : "Tap PASS when your target's lit up!", canvas.width / 2, 506);
 
     const oppImg = charSheet('opp1');
     const roleColor = { marked: '#c66', attacking: '#ffd23f', defensive: '#6a8ac6' };
@@ -3849,12 +3899,12 @@ function renderMatch() {
     ctx.strokeStyle = '#333'; ctx.lineWidth = 1.5; ctx.stroke();
 
     if (!s.resolved) {
-      if (s.phase === 'active') drawButton(canvas.width / 2 - 100, 334, 200, 50, 'PASS!', () => {}, '#3d5c3d', 14);
+      if (s.phase === 'active') drawButton(canvas.width / 2 - 100, 518, 200, 50, 'PASS!', () => {}, '#3d5c3d', 14);
     } else {
       ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a';
       ctx.font = 'bold 12px monospace';
-      wrapAndDrawCentered(s.text, canvas.width / 2, 390, 300, 15);
-      drawButton(canvas.width / 2 - 90, 420, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
+      wrapAndDrawCentered(s.text, canvas.width / 2, 506, 320, 15);
+      drawButton(canvas.width / 2 - 90, 540, 180, 40, 'Continue', matchAdvanceBeat, '#2e3a5c');
     }
   }
 }
