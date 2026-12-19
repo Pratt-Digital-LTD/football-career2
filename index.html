@@ -794,14 +794,16 @@ function drawPathArrow(pointRight) {
   ctx.stroke();
 }
 
+const HUB_MAX_AREA = 1; // raise when a new screen is added to the right
 function checkPathTransition() {
-  if (player.y >= PATH_Y && player.y <= PATH_Y + PATH_H) {
-    hubArea = 1 - hubArea;
-    const newY = PATH_Y - 30; // land just above the path, not up near the buildings
-    const mirroredX = Math.max(10, Math.min(350, canvas.width - player.x)); // exit right, enter left (and vice versa)
-    player.y = newY; player.ty = newY;
-    player.x = mirroredX; player.tx = mirroredX;
-  }
+  if (player.y < PATH_Y || player.y > PATH_Y + PATH_H) return;
+  let to = null;
+  if (player.x >= 342 && hubArea < HUB_MAX_AREA) to = hubArea + 1;
+  else if (player.x <= 18 && hubArea > 0) to = hubArea - 1;
+  if (to === null) return;
+  const nx = to > hubArea ? 30 : 330;
+  hubArea = to;
+  player.x = nx; player.tx = nx; player.ty = player.y;
 }
 
 const PROP_BBOX = { tree: [10, 14, 37, 49], lamp: [9, 5, 23, 58], bench: [8, 7, 39, 27] };
@@ -926,7 +928,7 @@ const TRACK_NPC = { manager: 'manager', teammates: 'teammate', fans: 'fan' };
 // for a different one at the next week boundary (but can be picked again later).
 const TASK_POOLS = {
   manager: [
-    { id: 'sponsors', hours: 3, staminaDelta: -6, relGain: 3, type: 'choice',
+    { id: 'sponsors', hours: 2, staminaDelta: -6, relGain: 3, type: 'choice',
       lines: ["The gaffer wants you to spend twenty minutes with a club sponsor at training — look interested."],
       choices: ['Ask about their business', 'Talk football, keep it light'],
       closingLine: "Good stuff, they were made up with that. Appreciate you doing it." },
@@ -941,7 +943,7 @@ const TASK_POOLS = {
     { id: 'kitrun', hours: 1, staminaDelta: -8, relGain: 3, type: 'acceptFetch',
       lines: ["Training bibs have gone walkabout again. Fancy tracking them down?"],
       npcId: 'manager', itemName: 'the missing training bibs', foundLine: "Good find. Bring those back and we're sorted." },
-    { id: 'contract', hours: 6, staminaDelta: -10, relGain: 5, type: 'choice',
+    { id: 'contract', hours: 4, staminaDelta: -10, relGain: 5, type: 'choice',
       lines: ["Got a minute? Want an early word about how you see your progress here."],
       choices: ['Ask for more responsibility', "Say you're happy to work hard and earn it"],
       closingLine: "Good chat. Let's keep building on that." }
@@ -975,7 +977,7 @@ const TASK_POOLS = {
     { id: 'tour', hours: 2, staminaDelta: -8, relGain: 3, type: 'acceptFetch',
       lines: ["Giving a stadium tour to some junior fans today — one of them's wandered off, mind finding them?"],
       npcId: 'fan', itemName: 'the wandered-off junior fan', foundLine: "There you are! Panic over. Cheers for that." },
-    { id: 'school', hours: 3, staminaDelta: -5, relGain: 3, type: 'choice',
+    { id: 'school', hours: 2, staminaDelta: -5, relGain: 3, type: 'choice',
       lines: ["Local school asked if you'd come talk to the kids."],
       choices: ['Tell them about training life', 'Talk about how you got started'],
       closingLine: "That went down brilliantly, the kids loved it." },
@@ -983,7 +985,7 @@ const TASK_POOLS = {
       lines: ["There's a fan forum Q&A this evening, nothing too scripted."],
       choices: ['Answer honestly, even the tough ones', 'Keep answers safe and short'],
       closingLine: "Good session, the fans appreciated you showing up for it." },
-    { id: 'funrun', hours: 3, staminaDelta: -10, relGain: 3, type: 'quiz',
+    { id: 'funrun', hours: 2, staminaDelta: -10, relGain: 3, type: 'quiz',
       lines: ["Club's charity fun-run is on — fans love seeing players there."],
       question: 'How do you pace it?', options: ['Go out fast', 'Steady the whole way', 'Save it for a sprint finish'],
       closingLine: "Great turnout, brilliant seeing you out there with everyone." }
@@ -1285,7 +1287,7 @@ const QUESTS = {
   m_scout: { giver: 'manager', title: 'Track someone down', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
     blurb: 'Find someone who is asking after you.', offer: ["Somebody's been asking about you around the ground. Go and find them, and be polite about it."],
     foundLine: (n) => `Ah, that'll be me. I'm ${n}. The Gaffer said you'd come looking. Good to meet you.` },
-  m_dil: { giver: 'manager', title: 'Who do you back?', kind: 'dilemma', hours: 2, stam: -4,
+  m_dil: { giver: 'manager', title: 'Who do you back?', kind: 'dilemma', hours: 1, stam: -4,
     offer: ["Film session with me this afternoon, or the five-a-side Deano's organising? Your call, but I'll remember it."],
     options: [{ label: 'Film session with the Gaffer', fx: { rel: { manager: 3, teammates: -1 } }, result: "Good choice. Pull up a chair, we'll go through their back four." },
               { label: 'Five-a-side with Deano', fx: { rel: { teammates: 3, manager: -1 } }, result: "Hmm. Fine. Enjoy your kickabout. I'll be watching the tape." }] },
@@ -1299,7 +1301,7 @@ const QUESTS = {
   d_pen: { giver: 'teammate', title: 'Penalty challenge', kind: 'game', game: 'penalty', hours: 2, stam: -8, rel: 4, money: 20,
     blurb: 'Five penalties against Deano.', offer: ["Fancy a penalty challenge? Five spots each. Loser buys the tea."],
     done: ["Not bad, new lad. Not bad at all. Tea's on me."] },
-  d_chain: { giver: 'teammate', title: 'Sound them out', kind: 'chain', hours: 2, stam: -4, rel: 3, money: 20,
+  d_chain: { giver: 'teammate', title: 'Sound them out', kind: 'chain', hours: 1, stam: -4, rel: 3, money: 20,
     blurb: 'Gather opinions on the new shape.', offer: ["Can you find out what the Gaffer and Sheila think of the new shape? I'd ask myself, but they'd both know why."],
     steps: [{ to: 'manager', ask: 'Ask the Gaffer what he thinks of the new shape.', reply: ["The new shape? It's sound. Tell Deano to stop moaning and tell Sheila to keep it quiet."] },
             { to: 'fan', ask: 'Now ask Sheila what the fans think.', reply: ["The fans love it, and we've heard a rumour it's three at the back. Tell Deano he owes me a pint."] }],
@@ -1307,7 +1309,7 @@ const QUESTS = {
   d_find: { giver: 'teammate', title: 'Lost lad', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
     blurb: 'Find someone wandering around.', offer: ["There's someone been wandering about who wants a word with you. Can't find them myself. Have a look?"],
     foundLine: (n) => `Oh hi! I'm ${n}. Deano said you'd come looking. Cheers, nice to meet you.` },
-  d_dil: { giver: 'teammate', title: 'Cover for me', kind: 'dilemma', hours: 2, stam: -4,
+  d_dil: { giver: 'teammate', title: 'Cover for me', kind: 'dilemma', hours: 1, stam: -4,
     offer: ["Be a pal. The Gaffer wants me in early and I'm shattered. Cover for me and say I'm injured?"],
     options: [{ label: 'Cover for Deano', fx: { rel: { teammates: 3, manager: -2 } }, result: "Legend. I owe you one. Don't tell the Gaffer I said that." },
               { label: 'Tell him to get up', fx: { rel: { manager: 2, teammates: -1 } }, result: "Ugh. Fine. You're no fun. But you're probably right." }] },
@@ -1321,7 +1323,7 @@ const QUESTS = {
   s_keepy: { giver: 'fan', title: 'Keepy-uppy challenge', kind: 'game', game: 'keepy', hours: 2, stam: -6, rel: 4, money: 20,
     blurb: 'Show off your keepy-uppies.', offer: ["The supporters bet me you can't do ten keepy-uppies. Prove them wrong?"],
     done: ["Ten! The supporters owe me a fiver. Thank you!"] },
-  s_chain: { giver: 'fan', title: 'Flag day plans', kind: 'chain', hours: 2, stam: -4, rel: 3, money: 20,
+  s_chain: { giver: 'fan', title: 'Flag day plans', kind: 'chain', hours: 1, stam: -4, rel: 3, money: 20,
     blurb: 'Pass the word on about flag day.', offer: ["We're planning a flag day for the big match. Could you tell Deano and then the Gaffer? It's a surprise, so keep it hush."],
     steps: [{ to: 'teammate', ask: 'Tell Deano about the flag day.', reply: ["Flag day? Mint. I'll tell the lads to wave back. Better tell the Gaffer too."] },
             { to: 'manager', ask: 'Now tell the Gaffer.', reply: ["A flag day. Fine, as long as nobody stands on the touchline. Tell Sheila I said it's a good idea."] }],
@@ -1329,7 +1331,7 @@ const QUESTS = {
   s_find: { giver: 'fan', title: 'A supporter wants you', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
     blurb: 'Meet a supporter who wants a word.', offer: ["There's a supporter who'd love to meet you. I'm tied up, so could you find them?"],
     foundLine: (n) => `Oh wow, you came to find me! I'm ${n}. I've been a supporter for years. Brilliant.` },
-  s_dil: { giver: 'fan', title: 'Autographs or youth day', kind: 'dilemma', hours: 2, stam: -5,
+  s_dil: { giver: 'fan', title: 'Autographs or youth day', kind: 'dilemma', hours: 1, stam: -5,
     offer: ["Two things, and you can only do one. Sign autographs at the Fan Zone, or help the Gaffer with the youth session. Which?"],
     options: [{ label: 'Sign autographs', fx: { rel: { fans: 3, manager: -1 }, buzz: 2 }, result: "Lovely. They'll be queuing round the block." },
               { label: 'Help the youth session', fx: { rel: { manager: 3, fans: -1 } }, result: "The youngsters are lucky to have you. I'll cover the autographs myself." }] },
@@ -1343,7 +1345,7 @@ const QUESTS = {
   b_shirts: { giver: 'kitman', title: 'Sort the shirts', kind: 'game', game: 'kitmatch', hours: 2, stam: -5, rel: 4, money: 20,
     blurb: 'Match up the shirt numbers.', offer: ["The numbers on these shirts are all over the place. Match them up in pairs and I'll owe you."],
     done: ["Sorted. Nobody's playing in the wrong shirt this week. Probably."] },
-  b_chain: { giver: 'kitman', title: 'Laundry rota', kind: 'chain', hours: 2, stam: -4, rel: 3, money: 20,
+  b_chain: { giver: 'kitman', title: 'Laundry rota', kind: 'chain', hours: 1, stam: -4, rel: 3, money: 20,
     blurb: 'Pass on the laundry rota.', offer: ["There's a new laundry rota. Take it to Deano, then to Sheila. They'll moan, but they'll thank me."],
     steps: [{ to: 'teammate', ask: 'Take the rota to Deano first.', reply: ["Laundry rota. Mine's a Tuesday. Brilliant. Better show Sheila too."] },
             { to: 'fan', ask: 'Then take it to Sheila.', reply: ["Even the supporters get a rota? Fine. Tell Baz thanks, and that I'll hold him to it."] }],
@@ -1351,7 +1353,7 @@ const QUESTS = {
   b_find: { giver: 'kitman', title: 'Find the ball boy', kind: 'find', hours: 1, stam: -3, rel: 3, money: 15,
     blurb: 'Find someone who owes Baz a favour.', offer: ["Someone's been nicking my cones. Find them, and be nice about it. I think they're sorry."],
     foundLine: (n) => `Er... yeah, I'm ${n}. I borrowed the cones. Tell Baz I'm sorry. Honestly.` },
-  b_dil: { giver: 'kitman', title: 'Help me out', kind: 'dilemma', hours: 2, stam: -5,
+  b_dil: { giver: 'kitman', title: 'Help me out', kind: 'dilemma', hours: 1, stam: -5,
     offer: ["I've got a mountain of kit to fold, and the Gaffer wants you at the youth game. Help me, or go?"],
     options: [{ label: 'Help Baz fold kit', fx: { rel: { kit: 3, manager: -1 } }, result: "Good lad. Folded and stacked. I'll put in a word with the gear." },
               { label: 'Go to the youth game', fx: { rel: { manager: 3, kit: -1 } }, result: "Fine. Don't blame me when I'm still folding at midnight." }] },
@@ -1371,7 +1373,7 @@ const QUESTS = {
   d_a2: { giver: 'teammate', arc: 'bootroom', title: 'Boot room: the shootout', kind: 'game', game: 'penalty', hours: 2, stam: -8, rel: 4, money: 20,
     blurb: 'Arc: win the five-a-side shootout.', offer: ["Right, the five-a-side final is on penalties. I'm picking you as my taker. Don't let me down."],
     done: ["Cool as ice. The lads are going to want you in every shootout from now on."] },
-  d_a3: { giver: 'teammate', arc: 'bootroom', title: 'Boot room: the announcement', kind: 'chain', hours: 2, stam: -4, rel: 4, money: 30,
+  d_a3: { giver: 'teammate', arc: 'bootroom', title: 'Boot room: the announcement', kind: 'chain', hours: 1, stam: -4, rel: 4, money: 30,
     blurb: 'Arc: announce the final.', offer: ["The five-a-side final is on. Tell the Gaffer, then Sheila. We need a crowd."],
     steps: [{ to: 'manager', ask: 'Tell the Gaffer about the five-a-side final.', reply: ["A final? I'll bring the tea urn. Tell Deano I want the first goal."] },
             { to: 'fan', ask: 'Now tell Sheila.', reply: ["A final! We'll bring flags. Tell Deano it's going to be the best day of the season."] }],
@@ -1382,7 +1384,7 @@ const QUESTS = {
   m_a2: { giver: 'manager', arc: 'dugout', title: 'Dugout: the board', kind: 'game', game: 'tactics', hours: 2, stam: -6, rel: 4, money: 20,
     blurb: 'Arc: learn the new patterns.', offer: ["Time to learn the new patterns properly. Copy them back to me from the board."],
     done: ["That's the shape. I'm starting to think you could be a manager one day."] },
-  m_a3: { giver: 'manager', arc: 'dugout', title: 'Dugout: spread the word', kind: 'chain', hours: 2, stam: -4, rel: 4, money: 30,
+  m_a3: { giver: 'manager', arc: 'dugout', title: 'Dugout: spread the word', kind: 'chain', hours: 1, stam: -4, rel: 4, money: 30,
     blurb: 'Arc: brief the club.', offer: ["Brief Sheila, then Baz, on the new system. I want everyone on the same page."],
     steps: [{ to: 'fan', ask: 'Brief Sheila first.', reply: ["A new system. Marvellous. The fans will be asking about it for weeks. Better tell Baz."] },
             { to: 'kitman', ask: 'Now tell Baz.', reply: ["New system? New bibs, then. Tell the Gaffer I'm on it."] }],
@@ -1982,7 +1984,8 @@ function renderHub() {
     if (d.y + 2 < PATH_Y) pathTile(d.x - 16, d.y - 2, 32, PATH_Y - d.y + 2);
   }
   pathTile(0, PATH_Y, canvas.width, PATH_H + 8);
-  drawPathArrow(hubArea === 0);
+  if (hubArea < HUB_MAX_AREA) drawPathArrow(true);
+  if (hubArea > 0) drawPathArrow(false);
 
   // ---- depth-sorted scenery: props, buildings and characters share one sort ----
   const items = [];
@@ -3774,6 +3777,7 @@ function matchAdvanceBeat() {
     m.news = sponsorMatchReview(m);
     processLeagueGameweek(m.homeScore, m.awayScore);
     saveData.matchPlayedThisWeek = true;
+    advanceTime(3);
     saveGame();
   }
 }
@@ -5101,10 +5105,10 @@ function renderStatusBar() {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   let label = `Wk ${saveData.week} • ${dayName} (${typeLabel})`;
-  if (dayType === 'hub') label += ` • ${saveData.hoursUsedToday}/${dayHours()}h`;
+  label += ` • ${saveData.hoursUsedToday}/${dayHours()}h`;
   ctx.fillText(label, 8, 18);
 
-  const dayDone = dayType === 'hub' && saveData.hoursUsedToday >= dayHours();
+  const dayDone = saveData.hoursUsedToday >= dayHours();
   drawButton(canvas.width - 96, 4, 90, 28, dayDone ? 'Next Day ▶' : 'Skip Day ▶', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 13);
 
   ctx.fillStyle = '#ddd';
@@ -5124,7 +5128,7 @@ function renderStatusBar() {
 
 let pendingConfirm = null;
 function dayStamp() { return saveData.week * 7 + saveData.dayIndex; }
-function markTrained() { saveData.trainedStamp = dayStamp(); saveGame(); }
+function markTrained() { if (!trainedToday()) advanceTime(2); saveData.trainedStamp = dayStamp(); saveGame(); }
 function trainedToday() { return saveData.trainedStamp === dayStamp(); }
 function requestNextDay() {
   if (introStage() !== 'done') {
