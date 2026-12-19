@@ -1435,6 +1435,41 @@ function renderDialogueBox() {
 const PORTRAIT_FOR = { agent: 'agent', manager: 'manager', teammate: 'deano', fan: 'sheila', kitman: 'baz' };
 const PORTRAITS = {};
 for (const k of ['agent', 'manager', 'deano', 'sheila', 'baz']) PORTRAITS[k] = loadSprite('pt_' + k, 'art/train/portrait_' + k + '.png');
+// ---- Stadium backdrops: bigger grounds as you move up the divisions ----
+// 4 levels x 2 layouts x 4 colourways. Home games always use layout A in the club's own colourway
+// (stable all season); away games use layout B, with a colourway picked from the opponent's name.
+const STADIUM_IMGS = {};
+function stadiumImg(level, layout, tint) {
+  const key = 'L' + Math.max(1, Math.min(4, level)) + layout + '_' + tint;
+  if (!STADIUM_IMGS[key]) STADIUM_IMGS[key] = loadSprite('stad_' + key, 'art/stadium/' + key + '.png');
+  return STADIUM_IMGS[key];
+}
+function nameHash(str) { let h = 7; for (const c of String(str)) h = (h * 31 + c.charCodeAt(0)) >>> 0; return h; }
+function matchVenue() {
+  const f = (typeof currentFixture === 'function') ? currentFixture() : null;
+  const away = matchState ? !matchState.isHome : (f ? !f.home : false);
+  const opp = matchState ? matchState.opponentName : (f ? f.opponent : '');
+  if (away) return { level: saveData.level, layout: 'b', tint: nameHash(opp) % 4 };
+  return { level: saveData.level, layout: 'a', tint: nameHash(saveData.club) % 4 };
+}
+const _topColCache = new Map();
+function stadiumTopColour(im) {
+  if (_topColCache.has(im.src)) return _topColCache.get(im.src);
+  let col = '#7ec8e3';
+  try {
+    const c = document.createElement('canvas'); c.width = 1; c.height = 1;
+    const x = c.getContext('2d'); x.drawImage(im, 0, 0, 1, 1, 0, 0, 1, 1);
+    const d = x.getImageData(0, 0, 1, 1).data; col = `rgb(${d[0]},${d[1]},${d[2]})`;
+    _topColCache.set(im.src, col);
+  } catch (e) {}
+  return col;
+}
+// band across the top of match / free kick screens
+function drawStadiumBand(y) {
+  const v = matchVenue();
+  const im = stadiumImg(v.level, v.layout, v.tint);
+  if (imgOk(im)) ctx.drawImage(im, 0, y, canvas.width, canvas.width * im.naturalHeight / im.naturalWidth);
+}
 const PF_TILE = 36; // display size (source tiles are 18px, upscaled 2x)
 const PF_DRAW_W = 84, PF_DRAW_H = 104; // player's visual sprite size (bigger than the hitbox)
 const PF_GRAVITY = 1400;
@@ -2156,11 +2191,13 @@ function renderTraining() {
   ctx.clip();
   {
     // parallax scenery behind the pitch, sitting on the ground line (row 10)
-    const sk = TA.sky;
+    const sk = stadiumImg(saveData.level, 'a', nameHash(saveData.club) % 4);
     if (taOk(sk)) {
-      const sh = 190, sw = sk.naturalWidth * sh / sk.naturalHeight;
+      ctx.fillStyle = stadiumTopColour(sk);
+      ctx.fillRect(0, PF_VIEW_TOP, canvas.width, PF_VIEW_H);
+      const sh = 190, sw = sk.naturalWidth * sh / (sk.naturalHeight - 5);
       const off = -((t.cameraX * 0.25) % sw);
-      for (let x = off; x < canvas.width; x += sw) ctx.drawImage(sk, x, PF_VIEW_TOP + 10 * PF_TILE - sh, sw + 1, sh);
+      for (let x = off; x < canvas.width; x += sw) ctx.drawImage(sk, 0, 0, sk.naturalWidth, sk.naturalHeight - 5, x, PF_VIEW_TOP + 10 * PF_TILE - sh, sw + 1, sh);
     }
   }
   ctx.translate(-t.cameraX, PF_VIEW_TOP);
@@ -3081,6 +3118,7 @@ function renderFreeKick() {
 
   ctx.fillStyle = '#2e7d32';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  drawStadiumBand(STATUS_BAR_H);
   ctx.fillStyle = 'rgba(255,255,255,0.05)';
   for (let y = 0; y < canvas.height; y += 30) if ((y / 30) % 2 === 0) ctx.fillRect(0, y, canvas.width, 30);
 
@@ -3446,17 +3484,21 @@ const MATCH_TUTORIAL_LINES = [
 function renderMatch() {
   ctx.fillStyle = '#1e2a3a';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  drawStadiumBand(STATUS_BAR_H);
+  ctx.fillStyle = 'rgba(10,16,26,0.62)';
+  ctx.fillRect(0, STATUS_BAR_H + 6, canvas.width, matchState ? 80 : 190);
   ctx.fillStyle = '#fff';
   ctx.font = '13px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('Local FC', canvas.width / 2, 90);
+  ctx.font = 'bold 14px monospace';
+  ctx.fillText(`${saveData.club}  |  ${matchVenue().layout === 'a' ? 'Home ground' : 'Away day'}`, canvas.width / 2, 92);
 
   if (!matchState) {
     const status = getSelectionStatus();
     const statusLabel = status === 'starting' ? 'Starting XI'
       : status === 'bench' ? 'On the bench (on after ~60 mins)'
       : 'Left out entirely (stamina too low)';
-    ctx.font = '11px monospace';
+    ctx.font = '13px monospace';
     ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 116);
     wrapAndDrawCentered(`Selection: ${statusLabel}`, canvas.width / 2, 138, 320, 14);
     const upcoming = currentFixture();
@@ -3482,14 +3524,14 @@ function renderMatch() {
 
   const m = matchState;
   ctx.font = '11px monospace';
-  ctx.fillText(`${m.minutesPlayed}' — Score: Local FC ${m.homeScore} - ${m.awayScore} ${m.opponentName || 'Opposition'} (${m.isHome ? 'H' : 'A'})`, canvas.width / 2, 116);
+  ctx.fillText(`${m.minutesPlayed}'  ${saveData.club} ${m.homeScore} - ${m.awayScore} ${m.opponentName || 'Opposition'}`, canvas.width / 2, 116);
   ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 136);
 
   if (m.finished) {
     ctx.font = 'bold 15px monospace';
     ctx.fillStyle = m.subbedOff ? '#e08a3a' : '#8ae08a';
     ctx.fillText(m.subbedOff ? 'Subbed off — stamina ran out' : 'Full time!', canvas.width / 2, 175);
-    ctx.font = '10px monospace';
+    ctx.font = '13px monospace';
     ctx.fillStyle = '#ccc';
     let y = 200;
     if (m.eventLog.length === 0) {
@@ -3505,7 +3547,7 @@ function renderMatch() {
     if (m.missingTypes && m.missingTypes.length > 0) {
       y += 8;
       ctx.fillStyle = '#e0c060';
-      ctx.font = '9px monospace';
+      ctx.font = '12px monospace';
       for (const t of m.missingTypes.slice(0, 1)) {
         wrapAndDrawCentered(`No ${EVENT_STAT_LABEL[t].toLowerCase()} chances — improve ${EVENT_STAT_LABEL[t]} in training for more.`, canvas.width / 2, y, 320, 12);
         y += 24;
@@ -3514,7 +3556,7 @@ function renderMatch() {
     if (typeof m.buzzGain === 'number') {
       y += 8;
       ctx.fillStyle = '#ffd23f';
-      ctx.font = 'bold 10px monospace';
+      ctx.font = 'bold 14px monospace';
       ctx.fillText(`Buzz +${m.buzzGain} (now ${saveData.buzz})`, canvas.width / 2, y);
       y += 18;
     }
