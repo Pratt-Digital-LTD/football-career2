@@ -72,6 +72,14 @@ const DEBUG_MODE = true; // <-- flip to false for full build
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 ctx.imageSmoothingEnabled = false;
+// Readability: nothing smaller than 11px
+(function(){
+  const d = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font');
+  Object.defineProperty(ctx, 'font', {
+    get(){ return d.get.call(ctx); },
+    set(v){ d.set.call(ctx, String(v).replace(/(\d+(?:\.\d+)?)px/, (m, n) => Math.max(11, parseFloat(n)) + 'px')); }
+  });
+})();
 
 const SAVE_KEY = 'football_career_save_v1';
 
@@ -486,9 +494,11 @@ function zoneRect(z) {
 }
 
 let hubArea = 0; // 0 = Manager's Office + Training Pitch, 1 = Fan Zone + Kit Room
-const PATH_Y = 450, PATH_H = 40;
-const HUB_BS = 1.25;  // building scale in the hub
-const HUB_CS = 1.5;   // character and prop scale in the hub
+const PATH_Y = 480, PATH_H = 40;
+const HUB_BS = 1.6;   // building scale in the hub
+const HUB_CS = 2;     // character scale in the hub
+const HUB_PS = 1.6;   // prop scale in the hub (trees, benches, lamps)
+const HUB_DOORS = { left: { x: 110, by: 64 }, right: { x: 244, by: 262 } }; // staggered: left building high, right building low
 function pathLabel() {
   return hubArea === 0 ? "Path to Fan Zone & Kit Room \u25BC" : "Path to Manager's Office & Training Pitch \u25B2";
 }
@@ -526,7 +536,7 @@ function checkPathTransition() {
   }
 }
 
-let player = { x: 180, y: 280, tx: 180, ty: 280, speed: 160, animFrame: 0, animTimer: 0, facing: 'down' };
+let player = { x: 180, y: 440, tx: 180, ty: 440, speed: 160, animFrame: 0, animTimer: 0, facing: 'down' };
 let lastMoveTick = performance.now();
 
 // Main player sprite: full 4-direction walk cycle (up/left/down/right), 9 frames each, 64x64 cells.
@@ -566,7 +576,7 @@ function updatePlayer() {
 
 function setPlayerTarget(x, y) {
   player.tx = Math.max(10, Math.min(350, x));
-  player.ty = Math.max(200, Math.min(PATH_Y + 46, y));
+  player.ty = Math.max(150, Math.min(PATH_Y + 46, y));
 }
 
 let dialogue = null;
@@ -947,9 +957,10 @@ function renderHub() {
   const visibleZones = ZONES.filter(z => z.area === hubArea);
   for (const z of visibleZones) {
     const r = zoneRect(z);
-    z._by = 100;                                          // building image top (160x128 art, drawn at HUB_BS)
-    z._bx = Math.round(r.x + r.w / 2 - 80 * HUB_BS);      // centred on its slot
-    z._door = { x: r.x + r.w / 2, y: Math.round(z._by + 92 * HUB_BS) };
+    const hd = HUB_DOORS[z.slot];
+    z._by = hd.by;                                        // building image top (160x128 art, drawn at HUB_BS)
+    z._bx = Math.round(hd.x - 80 * HUB_BS);               // centred on its door
+    z._door = { x: hd.x, y: Math.round(z._by + 92 * HUB_BS) };
   }
   const pathTile = (x, y, w, h) => {
     if (!imgOk(ART.path)) { ctx.fillStyle = '#a9a8bd'; ctx.fillRect(x, y, w, h); return; }
@@ -964,17 +975,23 @@ function renderHub() {
 
   // ---- scenery behind the buildings and characters ----
   const decor = hubArea === 0
-    ? [['tree', -6, 322], ['tree', 296, 330], ['tree', 2, 506], ['tree', 288, 512], ['bench', 58, 372], ['bench', 236, 384], ['lamp', 156, 140]]
-    : [['tree', -6, 330], ['tree', 298, 322], ['tree', 6, 512], ['tree', 290, 506], ['bench', 62, 384], ['bench', 232, 372], ['lamp', 156, 140]];
-  for (const [k, x, y] of decor) if (imgOk(ART[k])) ctx.drawImage(ART[k], x, y, Math.round(ART[k].naturalWidth * HUB_CS), Math.round(ART[k].naturalHeight * HUB_CS));
-  for (let fx = 84; fx < 290; fx += 96) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 536, Math.round(ART.fence.naturalWidth * HUB_CS), Math.round(ART.fence.naturalHeight * HUB_CS));
+    ? [['tree', 262, 70], ['tree', 150, 120], ['bench', 200, 190], ['lamp', 176, 70], ['tree', -4, 330], ['bench', 8, 410], ['lamp', 306, 70]]
+    : [['tree', 268, 72], ['tree', 146, 128], ['bench', 196, 196], ['lamp', 176, 72], ['tree', -4, 336], ['bench', 12, 412], ['lamp', 306, 72]];
+  for (const [k, x, y] of decor) if (imgOk(ART[k])) ctx.drawImage(ART[k], x, y, Math.round(ART[k].naturalWidth * HUB_PS), Math.round(ART[k].naturalHeight * HUB_PS));
+  for (let fx = 76; fx < 290; fx += 102) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 552, Math.round(ART.fence.naturalWidth * HUB_PS), Math.round(ART.fence.naturalHeight * HUB_PS));
+  for (const [x, y] of [[4, 520], [296, 524]]) if (imgOk(ART.tree)) ctx.drawImage(ART.tree, x, y, Math.round(ART.tree.naturalWidth * HUB_PS), Math.round(ART.tree.naturalHeight * HUB_PS));
 
-  ctx.fillStyle = '#fff';
-  ctx.font = '11px monospace';
-  ctx.textAlign = 'center';
-  ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
-  ctx.fillText(`${saveData.club}  \u2022  Week ${saveData.week}  \u2022  Season ${saveData.season}`, canvas.width / 2, 82);
-  ctx.shadowBlur = 0;
+  {
+    const label = `${saveData.club}  \u2022  Week ${saveData.week}  \u2022  Season ${saveData.season}`;
+    ctx.font = 'bold 12px monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    const tw = ctx.measureText(label).width + 20;
+    ctx.fillStyle = 'rgba(10,20,30,0.78)';
+    ctx.fillRect(Math.round(canvas.width / 2 - tw / 2) - 12, 70, Math.round(tw), 22);
+    ctx.fillStyle = '#fff';
+    ctx.fillText(label, canvas.width / 2 - 12, 81);
+  }
 
   for (const z of visibleZones) {
     const im = BUILD_IMG[z.id];
@@ -988,7 +1005,7 @@ function renderHub() {
   // ---- characters, sorted by feet so nobody is drawn through anyone ----
   const sprites = [];
   for (const z of visibleZones) {
-    const nx = z._door.x, ny = z._door.y + 34;
+    const nx = z._door.x, ny = z._door.y + 44;
     const dx = player.x - nx, dy = player.y - ny;
     let dir = 'down';
     if (Math.hypot(dx, dy) < 110) dir = Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'left' : 'right') : (dy < 0 ? 'up' : 'down');
@@ -1009,11 +1026,11 @@ function renderHub() {
       const door = z._door || r.npc;
       const dist = Math.hypot(player.x - door.x, player.y - door.y);
       if (dist < 100) {
-        drawButton(door.x - 40, door.y + 52, 80, 28, 'Enter', () => { interiorZoneId = z.id; }, '#222244', 12);
+        drawButton(door.x - 44, door.y + 70, 88, 30, 'Enter', () => { interiorZoneId = z.id; }, '#222244', 12);
       }
-      const inZone = player.x >= r.x && player.x <= r.x + r.w && player.y >= r.y && player.y <= r.y + r.h;
+      const inZone = dist < 100;
       if (inZone) {
-        drawButton(r.x + r.w / 2 - 46, z._door.y + 86, 92, 22, 'Look around', () => lookAround(z.id), '#1a2a1a', 11);
+        drawButton(door.x - 50, door.y + 104, 100, 24, 'Look around', () => lookAround(z.id), '#1a2a1a', 11);
       }
     }
     renderBottomBar();
@@ -3190,12 +3207,12 @@ function renderCareerStats() {
   ctx.strokeStyle = '#888'; ctx.lineWidth = 1; ctx.strokeRect(buzzBarX, 120, buzzBarW, 10);
   ctx.font = '8px monospace';
   ctx.fillStyle = '#aaa';
-  wrapAndDrawCentered('Built from goals, assists and events won in matches. Cross the threshold and scouts start paying attention.', canvas.width / 2, 146, 300, 11);
+  wrapAndDrawCentered('Built from goals, assists and events won in matches. Cross the threshold and scouts start paying attention.', canvas.width / 2, 146, 320, 13);
 
   let totalGoals = saveData.clubGoals + saveData.clubHistory.reduce((s, c) => s + c.goals, 0);
   let totalAssists = saveData.clubAssists + saveData.clubHistory.reduce((s, c) => s + c.assists, 0);
 
-  let y = 176;
+  let y = 194;
   ctx.textAlign = 'left';
   ctx.font = 'bold 12px monospace';
   ctx.fillStyle = '#ffd23f';
