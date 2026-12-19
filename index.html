@@ -1091,8 +1091,18 @@ function lookAround(zoneId) {
 }
 
 function hasTimeFor(hours) {
-  return saveData.hoursUsedToday + hours <= dayHours();
+  const ok = saveData.hoursUsedToday + hours <= dayHours();
+  if (ok && !pendingConfirm) {
+    // warn once a day if this would squeeze out the drill or the match
+    const t = getDayType(saveData.dayIndex);
+    const reserve = t === 'training' && !trainedToday() ? 2 : t === 'match' && !saveData.matchPlayedThisWeek ? 3 : 0;
+    if (reserve && dayHours() - (saveData.hoursUsedToday + hours) < reserve && saveData.reserveAck !== dayStamp()) {
+      pendingConfirm = 'reserve'; reserveKind = t;
+    }
+  }
+  return ok;
 }
+let reserveKind = 'match';
 function notEnoughTimeLines(hours) {
   const left = dayHours() - saveData.hoursUsedToday;
   return [`That'll take ${hours}h and you've only got ${left}h left today, ${getPlayerName()}.`, "Better to come back and start fresh tomorrow than run yourself into the ground."];
@@ -5166,12 +5176,13 @@ function renderAgentSkipConfirm() {
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffd766';
   ctx.font = 'bold 14px monospace';
-  const title = kind === 'skipMatch' ? "IT'S MATCH DAY!" : kind === 'skipTraining' ? "IT'S A TRAINING DAY" : 'THE AGENT';
+  const title = kind === 'reserve' ? 'WHOA, ARE YOU SURE?' : kind === 'skipMatch' ? "IT'S MATCH DAY!" : kind === 'skipTraining' ? "IT'S A TRAINING DAY" : 'THE AGENT';
   ctx.fillText(title, canvas.width / 2, by + 24);
   ctx.fillStyle = '#fff';
   ctx.font = '12px monospace';
   let lines;
-  if (kind === 'skipMatch') lines = ['You haven\'t played yet.', 'Skipping means a forfeit loss,', 'and the club, your teammates and', 'the fans will not forgive it.'];
+  if (kind === 'reserve') lines = reserveKind === 'match' ? ['It\'s match day and you haven\'t played.', 'This task will leave you too few', 'hours to get to the ground (3h).', 'Skip the match and it\'s a forfeit.'] : ['It\'s training day and you haven\'t', 'trained yet. This task leaves less', 'than 2h for a drill. Skipping it', 'annoys the manager and teammates.'];
+  else if (kind === 'skipMatch') lines = ['You haven\'t played yet.', 'Skipping means a forfeit loss,', 'and the club, your teammates and', 'the fans will not forgive it.'];
   else if (kind === 'skipTraining') lines = ['You haven\'t trained yet today.', 'Skipping it will annoy the manager', 'and your teammates.'];
   else {
     const h = dayHours() - saveData.hoursUsedToday;
@@ -5179,6 +5190,11 @@ function renderAgentSkipConfirm() {
   }
   lines.forEach((l, i) => ctx.fillText(l, canvas.width / 2, by + 54 + i * 18));
   const bY = by + 54 + lines.length * 18 + 14;
+  if (kind === 'reserve') {
+    drawButton(bx + 20, bY, bw - 40, 34, 'Not now', () => { pendingConfirm = null; closeDialogue(); }, '#2e4d2e', 14);
+    drawButton(bx + 20, bY + 42, bw - 40, 30, 'Do it anyway', () => { pendingConfirm = null; saveData.reserveAck = dayStamp(); saveGame(); }, '#775f1a', 12);
+    return;
+  }
   if (kind === 'skipMatch') drawButton(bx + 20, bY, bw - 40, 34, 'Go to Match', () => { pendingConfirm = null; goToScene('MATCH'); }, '#7d3a3a', 14);
   else if (kind === 'skipTraining') drawButton(bx + 20, bY, bw - 40, 34, 'Go to Training', () => { pendingConfirm = null; goToScene('TRAINING'); }, '#3a7d3a', 14);
   else drawButton(bx + 20, bY, bw - 40, 34, 'Keep Going', () => { pendingConfirm = null; }, '#2e4d2e', 14);
