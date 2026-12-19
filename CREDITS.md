@@ -229,3 +229,4 @@ somewhere in the game (a credits screen, an about page, etc.) before release.
 - Training drill art (ground, ball, coin, flag, targets, hurdle, hanging bar, goals, backdrop) and the crouch animation: generated with PixelLab, same shared palette as the characters.
 - NPC dialogue portraits (Agent, Manager, Deano, Sheila, Baz): generated with PixelLab.
 - Stadium backdrops (4 divisions, home/away layouts): generated with PixelLab, colourways tinted in code.
+- Goalkeeper dive and ready animations: generated with PixelLab.

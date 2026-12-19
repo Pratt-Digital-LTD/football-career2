@@ -67,7 +67,7 @@
    To ship the "full build": set DEBUG_MODE to false below.
    ========================================================= */
 
-const DEBUG_MODE = true; // <-- flip to false for full build
+const DEBUG_MODE = false; // <-- flip to false for full build
 
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
@@ -250,17 +250,17 @@ function buildSeasonEnd() {
   if (pos === 1) outcome = 'promoted';
   else if (pos === standings.length && saveData.level > 1) outcome = 'relegated';
   const newLevel = outcome === 'promoted' ? Math.min(4, saveData.level + 1) : outcome === 'relegated' ? saveData.level - 1 : saveData.level;
-  const offers = [{ id: 'stay', label: `Stay at ${saveData.club}`, desc: outcome === 'promoted' ? 'Promoted together. A tougher league awaits.' : outcome === 'relegated' ? 'Fight back from the lower division.' : 'Another season, same club.' }];
+  const offers = [{ id: 'stay', label: `Stay at ${saveData.club}`, desc: outcome === 'promoted' ? `Promoted together into Division ${divisionNum(newLevel)}.` : outcome === 'relegated' ? `Fight back from Division ${divisionNum(newLevel)}.` : 'Another season, same club.' }];
   const scouted = saveData.buzz >= BUZZ_SCOUT_THRESHOLD || outcome === 'promoted';
   if (scouted) {
     const targetLevel = Math.min(4, newLevel + (saveData.buzz >= BUZZ_SCOUT_THRESHOLD ? 1 : 0));
     const options = CLUB_NAMES_BY_LEVEL[targetLevel - 1].filter(n => n !== saveData.club);
     if (options.length) {
       const club = options[Math.floor(Math.random() * options.length)];
-      offers.push({ id: 'move', club, level: targetLevel, label: `Join ${club}`, desc: targetLevel > newLevel ? 'Scouts liked what they saw. A step up the pyramid.' : 'A fresh start at a new club.' });
+      offers.push({ id: 'move', club, level: targetLevel, label: `Join ${club}`, desc: targetLevel > newLevel ? `Scouts liked what they saw. Move up to Division ${divisionNum(targetLevel)}.` : 'A fresh start at a new club.' });
     }
   }
-  saveData.seasonEnd = { pos, of: standings.length, pts: me.pts, won: me.won, drawn: me.drawn, lost: me.lost, goals: saveData.seasonGoals, assists: saveData.seasonAssists, season: saveData.season, outcome, newLevel, offers };
+  saveData.seasonEnd = { level: saveData.level, pos, of: standings.length, pts: me.pts, won: me.won, drawn: me.drawn, lost: me.lost, goals: saveData.seasonGoals, assists: saveData.seasonAssists, season: saveData.season, outcome, newLevel, offers };
 }
 function applySeasonChoice(offer) {
   const se = saveData.seasonEnd;
@@ -298,14 +298,14 @@ function renderSeasonEnd() {
   const ord = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 > 10 && n % 100 < 14) ? 0 : Math.min(n % 10, 4) % 4] || 'th');
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 16px monospace';
-  ctx.fillText(`${saveData.club} finished ${ord(se.pos)} of ${se.of}`, cx, 135);
+  ctx.fillText(`Division ${divisionNum(se.level)}: ${ord(se.pos)} of ${se.of}`, cx, 135);
   ctx.font = '14px monospace';
   ctx.fillText(`W${se.won}  D${se.drawn}  L${se.lost}   ${se.pts} pts`, cx, 162);
   ctx.fillText(`Your season: ${se.goals} goals, ${se.assists} assists`, cx, 186);
   const col = se.outcome === 'promoted' ? '#8ae08a' : se.outcome === 'relegated' ? '#e08a8a' : '#e0c060';
   ctx.fillStyle = col;
   ctx.font = 'bold 16px monospace';
-  ctx.fillText(se.outcome === 'promoted' ? 'CHAMPIONS! Promoted' : se.outcome === 'relegated' ? 'Relegated' : 'Safe in mid-table', cx, 225);
+  ctx.fillText(se.outcome === 'promoted' ? (se.newLevel > se.level ? `CHAMPIONS! Up to Division ${divisionNum(se.newLevel)}` : 'CHAMPIONS of the top division!') : se.outcome === 'relegated' ? `Relegated to Division ${divisionNum(se.newLevel)}` : `Safe in Division ${divisionNum(se.newLevel)}`, cx, 225);
   ctx.fillStyle = '#fff';
   ctx.font = '14px monospace';
   ctx.fillText('Where next?', cx, 270);
@@ -1097,7 +1097,7 @@ function renderHub() {
   for (const [x, y] of [[4, 520], [296, 524]]) if (imgOk(ART.tree)) ctx.drawImage(ART.tree, x, y, Math.round(ART.tree.naturalWidth * HUB_PS), Math.round(ART.tree.naturalHeight * HUB_PS));
 
   {
-    const label = `${saveData.club}  \u2022  Week ${saveData.week}  \u2022  Season ${saveData.season}`;
+    const label = `${saveData.club}  \u2022  Div ${divisionNum()}  \u2022  Wk ${saveData.week}  \u2022  S${saveData.season}`;
     ctx.font = 'bold 12px monospace';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -1435,6 +1435,8 @@ function renderDialogueBox() {
 const PORTRAIT_FOR = { agent: 'agent', manager: 'manager', teammate: 'deano', fan: 'sheila', kitman: 'baz' };
 const PORTRAITS = {};
 for (const k of ['agent', 'manager', 'deano', 'sheila', 'baz']) PORTRAITS[k] = loadSprite('pt_' + k, 'art/train/portrait_' + k + '.png');
+// Division 4 is the starting league, Division 1 the top. Internally level 1 = Division 4.
+function divisionNum(level) { return 5 - (level === undefined ? saveData.level : level); }
 // ---- Stadium backdrops: bigger grounds as you move up the divisions ----
 // 4 levels x 2 layouts x 4 colourways. Home games always use layout A in the club's own colourway
 // (stable all season); away games use layout B, with a colourway picked from the opponent's name.
@@ -1464,11 +1466,45 @@ function stadiumTopColour(im) {
   } catch (e) {}
   return col;
 }
-// band across the top of match / free kick screens
+// band across the top of match / free kick screens; the crowd jumps for a few seconds after a goal for you
+let crowdCheerUntil = 0;
 function drawStadiumBand(y) {
   const v = matchVenue();
   const im = stadiumImg(v.level, v.layout, v.tint);
-  if (imgOk(im)) ctx.drawImage(im, 0, y, canvas.width, canvas.width * im.naturalHeight / im.naturalWidth);
+  if (!imgOk(im)) return;
+  const h = canvas.width * im.naturalHeight / im.naturalWidth;
+  const now = performance.now();
+  if (now >= crowdCheerUntil) { ctx.drawImage(im, 0, y, canvas.width, h); return; }
+  const k = Math.min(1, (crowdCheerUntil - now) / 600);
+  const slices = 24, sh = im.naturalHeight / slices;
+  for (let i = 0; i < slices; i++) {
+    const crowdRow = i > slices * 0.3 ? 1 : 0.2; // stands bounce more than the sky
+    const dy = -Math.abs(Math.sin(now / 90 + i * 0.7)) * 5 * crowdRow * k;
+    ctx.drawImage(im, 0, i * sh, im.naturalWidth, sh + 0.5, 0, y + i * (h / slices) + dy, canvas.width, h / slices + 1);
+  }
+}
+// goalkeeper: crouched ready loop, and a real dive (frames from PixelLab, flipped for the other side)
+const KEEPER_READY = [], KEEPER_DIVE = [];
+for (let i = 0; i < 8; i++) KEEPER_READY.push(loadSprite('kr' + i, 'art/keeper/ready_' + i + '.png'));
+for (let i = 0; i < 9; i++) KEEPER_DIVE.push(loadSprite('kd' + i, 'art/keeper/dive_' + i + '.png'));
+// dir: +1 dives to the viewer's right, -1 to the left; p: 0..1 dive progress or null to stand ready
+function drawKeeper(cx, bottomY, dir, p) {
+  const sz = 120;
+  let im, dx = 0, dy = 0;
+  if (p === null || p === undefined) {
+    im = KEEPER_READY[Math.floor(performance.now() / 110) % 8];
+  } else {
+    const f = Math.min(8, Math.floor(p * 9));
+    im = KEEPER_DIVE[f];
+    dx = dir * p * 62;
+    dy = -Math.sin(Math.min(1, p) * Math.PI) * 16 + p * 8;
+  }
+  if (!imgOk(im)) return;
+  ctx.save();
+  ctx.translate(cx + dx, bottomY + dy);
+  ctx.scale(dir < 0 && p !== null && p !== undefined ? -1 : 1, 1);
+  ctx.drawImage(im, -sz / 2, -sz, sz, sz);
+  ctx.restore();
 }
 const PF_TILE = 36; // display size (source tiles are 18px, upscaled 2x)
 const PF_DRAW_W = 84, PF_DRAW_H = 104; // player's visual sprite size (bigger than the hitbox)
@@ -3336,7 +3372,7 @@ function renderLeague() {
   ctx.textAlign = 'center';
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 15px monospace';
-  ctx.fillText(leagueViewMode === 'table' ? 'League Table' : 'Fixtures', canvas.width / 2, 88);
+  ctx.fillText(leagueViewMode === 'table' ? `Division ${divisionNum()} Table` : `Division ${divisionNum()} Fixtures`, canvas.width / 2, 88);
 
   drawButton(canvas.width / 2 - 100, 100, 95, 26, 'Table', () => { leagueViewMode = 'table'; }, leagueViewMode === 'table' ? '#2e4d2e' : '#3d3d5c', 9);
   drawButton(canvas.width / 2 + 5, 100, 95, 26, 'Fixtures', () => { leagueViewMode = 'fixtures'; }, leagueViewMode === 'fixtures' ? '#2e4d2e' : '#3d3d5c', 9);
@@ -3484,6 +3520,10 @@ const MATCH_TUTORIAL_LINES = [
 function renderMatch() {
   ctx.fillStyle = '#1e2a3a';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (matchState) {
+    if (matchState._lastHome !== undefined && matchState.homeScore > matchState._lastHome) crowdCheerUntil = performance.now() + 2600;
+    matchState._lastHome = matchState.homeScore;
+  }
   drawStadiumBand(STATUS_BAR_H);
   ctx.fillStyle = 'rgba(10,16,26,0.62)';
   ctx.fillRect(0, STATUS_BAR_H + 6, canvas.width, matchState ? 80 : 190);
@@ -3656,8 +3696,16 @@ function renderMatch() {
     // goal, with a keeper (opposition sprite, placeholder until a dedicated one exists)
     const goalImg = loadSprite('fk_goal', 'art/train/goal.png');
     if (goalImg.complete && goalImg.naturalWidth > 0) ctx.drawImage(goalImg, goalX, goalY, gw, gh);
-    const keeperIm = chFrame('keeper', 'down', 0);
-    if (keeperIm) ctx.drawImage(keeperIm, canvas.width / 2 - 48, goalY + gh - 96 + 6, 96, 96);
+    {
+      const inKeeperZone = s.meterT > s.zoneHi && s.meterT < s.zoneLo2;
+      const ballX = (goalX + gw * s.meterT);
+      if (s.resolved && s.diveDir === undefined) s.diveDir = ballX < canvas.width / 2 ? -1 : 1;
+      if (s.resolved && s.diveDir === 0) s.diveDir = 1;
+      // keeper commits to a dive on goals and saves; wide shots he watches go
+      const dives = s.resolved && (s.success || inKeeperZone);
+      if (dives && inKeeperZone && Math.abs(ballX - canvas.width / 2) < 4) s.diveDir = s.diveDir || 1;
+      drawKeeper(canvas.width / 2, goalY + gh + 16, s.diveDir || 1, dives ? Math.min(1, s.travelT * 1.1) : null);
+    }
 
     // bar sits right under the goal, and is exactly as wide as the goal itself so the
     // green bands visually line up with the space either side of the keeper, and the
