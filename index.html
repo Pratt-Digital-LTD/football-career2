@@ -72,12 +72,12 @@ const DEBUG_MODE = true; // <-- flip to false for full build
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 ctx.imageSmoothingEnabled = false;
-// Readability: nothing smaller than 11px
+// Readability: nothing smaller than 12px
 (function(){
   const d = Object.getOwnPropertyDescriptor(CanvasRenderingContext2D.prototype, 'font');
   Object.defineProperty(ctx, 'font', {
     get(){ return d.get.call(ctx); },
-    set(v){ d.set.call(ctx, String(v).replace(/(\d+(?:\.\d+)?)px/, (m, n) => Math.max(11, parseFloat(n)) + 'px')); }
+    set(v){ d.set.call(ctx, String(v).replace(/(\d+(?:\.\d+)?)px/, (m, n) => Math.max(12, parseFloat(n)) + 'px')); }
   });
 })();
 
@@ -325,6 +325,12 @@ function artChar(name) {
 }
 function imgOk(im) { return im && im.complete && im.naturalWidth > 0; }
 // raw 32px frame for a character: dir is up/left/down/right, frame>0 walks (player only)
+// Walk frames come on a 48px canvas (character centred) while idle frames are 32px, same pixel density.
+// Draw either so the character keeps the same size: x,y,w,h describe the idle-sized (32px) box.
+function drawChImg(im, x, y, w, h) {
+  const k = im.width / 32;
+  ctx.drawImage(im, x - (w * k - w) / 2, y - (h * k - h) / 2, w * k, h * k);
+}
 function chFrame(name, dir, frame) {
   const c = artChar(name), d = ART_DIR[dir] || dir;
   const im = (c.hasWalk && frame > 0) ? c.walk[d][(frame - 1) % 6] : c.idle[d];
@@ -351,7 +357,10 @@ function artTick() {
     const rows = { 8: 'north', 9: 'west', 10: 'south', 11: 'east' };
     for (const r in rows) for (let f = 0; f < 9; f++) {
       const im = (c.hasWalk && f > 0) ? c.walk[rows[r]][(f - 1) % 6] : c.idle[rows[r]];
-      g.drawImage(im, f * 64, r * 64, 64, 64);
+      g.save(); g.beginPath(); g.rect(f * 64, r * 64, 64, 64); g.clip();
+      const kk = im.width / 32;
+      g.drawImage(im, f * 64 - (64 * kk - 64) / 2, r * 64 - (64 * kk - 64) / 2, 64 * kk, 64 * kk);
+      g.restore();
     }
     cv.complete = true; cv.naturalWidth = 576;
   }
@@ -422,7 +431,9 @@ function drawButton(x, y, w, h, label, onClick, color = '#3d3d5c', fontSize = 12
   ctx.strokeStyle = '#8888aa';
   ctx.strokeRect(x, y, w, h);
   ctx.fillStyle = '#fff';
-  ctx.font = `${Math.max(fontSize, 11)}px monospace`;
+  let fs = Math.max(fontSize, 14);
+  ctx.font = `${fs}px monospace`;
+  while (fs > 11 && ctx.measureText(label).width > w - 8) { fs--; ctx.font = `${fs}px monospace`; }
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, x + w / 2, y + h / 2);
@@ -978,7 +989,7 @@ function renderHub() {
     ? [['tree', 262, 70], ['tree', 150, 120], ['bench', 200, 190], ['lamp', 176, 70], ['tree', -4, 330], ['bench', 8, 410], ['lamp', 306, 70]]
     : [['tree', 268, 72], ['tree', 146, 128], ['bench', 196, 196], ['lamp', 176, 72], ['tree', -4, 336], ['bench', 12, 412], ['lamp', 306, 72]];
   for (const [k, x, y] of decor) if (imgOk(ART[k])) ctx.drawImage(ART[k], x, y, Math.round(ART[k].naturalWidth * HUB_PS), Math.round(ART[k].naturalHeight * HUB_PS));
-  for (let fx = 76; fx < 290; fx += 102) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 552, Math.round(ART.fence.naturalWidth * HUB_PS), Math.round(ART.fence.naturalHeight * HUB_PS));
+  for (let fx = 76; fx < 290; fx += 102) if (imgOk(ART.fence)) ctx.drawImage(ART.fence, fx, 530, Math.round(ART.fence.naturalWidth * HUB_PS), Math.round(ART.fence.naturalHeight * HUB_PS));
   for (const [x, y] of [[4, 520], [296, 524]]) if (imgOk(ART.tree)) ctx.drawImage(ART.tree, x, y, Math.round(ART.tree.naturalWidth * HUB_PS), Math.round(ART.tree.naturalHeight * HUB_PS));
 
   {
@@ -1016,7 +1027,7 @@ function renderHub() {
   sprites.push({ y: player.y, im: chFrame('player', player.facing, moving ? 1 + (player.animFrame % 6) : 0), x: player.x });
   sprites.sort((a, b) => a.y - b.y);
   for (const sp of sprites) {
-    if (sp.im) ctx.drawImage(sp.im, Math.round(sp.x - 16 * HUB_CS), Math.round(sp.y - 28 * HUB_CS), 32 * HUB_CS, 32 * HUB_CS);
+    if (sp.im) drawChImg(sp.im, Math.round(sp.x - 16 * HUB_CS), Math.round(sp.y - 28 * HUB_CS), 32 * HUB_CS, 32 * HUB_CS);
     else { ctx.fillStyle = '#ffe066'; ctx.fillRect(sp.x - 7, sp.y - 14, 14, 14); }
   }
 
@@ -1120,19 +1131,19 @@ function renderInterior(zoneId) {
   else { ctx.fillStyle = z.color; ctx.fillRect(RX, RY, 352, 480); }
 
   ctx.fillStyle = '#fff';
-  ctx.font = '12px monospace';
+  ctx.font = 'bold 15px monospace';
   ctx.textAlign = 'center';
   ctx.shadowColor = '#000'; ctx.shadowBlur = 3;
-  ctx.fillText(z.label, canvas.width / 2, 80);
+  ctx.fillText(z.label, canvas.width / 2 - 12, 78);
   ctx.shadowBlur = 0;
 
   const npcName = { manager: 'manager', teammate: 'deano', fan: 'sheila', kitman: 'baz' }[zoneId];
   const nim = chFrame(npcName, 'down', 0);
-  if (nim) ctx.drawImage(nim, canvas.width / 2 - 32, RY + 252, 64, 64);
+  if (nim) drawChImg(nim, canvas.width / 2 - 32, RY + 246, 64, 64);
 
   if (!dialogue) {
-    drawButton(canvas.width / 2 - 60, RY + 350, 120, 30, 'Talk', () => talkTo(zoneId), '#222244', 10);
-    drawButton(canvas.width / 2 - 60, RY + 390, 120, 30, 'Leave', () => { interiorZoneId = null; }, '#5c2e2e', 10);
+    drawButton(canvas.width / 2 - 85, RY + 332, 170, 48, 'Talk', () => talkTo(zoneId), '#222244', 18);
+    drawButton(canvas.width / 2 - 85, RY + 392, 170, 48, 'Leave', () => { interiorZoneId = null; }, '#5c2e2e', 18);
   }
 }
 
@@ -1140,15 +1151,15 @@ function renderInterior(zoneId) {
 let menuOpen = false;
 
 function renderBottomBar() {
-  const y = canvas.height - 40, h = 32, gap = 6, bw = 110;
+  const y = canvas.height - 56, h = 44, gap = 6, bw = 110;
   drawButton(8, y, bw, h, menuOpen ? 'Close' : 'Menu',
-    () => { menuOpen = !menuOpen; }, menuOpen ? '#5c2e2e' : '#3d3d5c', 10);
+    () => { menuOpen = !menuOpen; }, menuOpen ? '#5c2e2e' : '#3d3d5c', 16);
   drawButton(8 + bw + gap, y, bw, h, 'Relations', () => {
     const r = saveData.relationshipStats;
     openDialogue('info', 'Relationships', [`Teammates: ${r.teammates}   Manager: ${r.manager}   Fans: ${r.fans}`]);
-  }, '#3d3d5c', 10);
+  }, '#3d3d5c', 16);
   drawButton(8 + (bw + gap) * 2, y, bw, h, 'AGENT',
-    () => openDialogue('agent', 'The Agent', getAgentLines()), '#553388', 10);
+    () => openDialogue('agent', 'The Agent', getAgentLines()), '#553388', 16);
 
   if (menuOpen) renderMenuPanel();
 }
@@ -1290,13 +1301,13 @@ function renderDialogueBox() {
   ctx.fillText(dialogue.name, bx + 10, by + 18);
 
   ctx.fillStyle = '#fff';
-  ctx.font = '12px monospace';
-  const textEndY = wrapAndDraw(dialogue.lines[dialogue.lineIndex] || '', bx + 10, by + 38, bw - 20, 16);
+  ctx.font = '14px monospace';
+  const textEndY = wrapAndDraw(dialogue.lines[dialogue.lineIndex] || '', bx + 10, by + 40, bw - 20, 19);
   const contentTop = textEndY + 24;
 
   if (!dialogue.showTask) {
     const label = dialogue.lineIndex < dialogue.lines.length - 1 ? 'Next' : (dialogue.taskDef ? 'Continue' : 'Close');
-    drawButton(bx + bw - 90, by + bh - 34, 80, 26, label, advanceDialogue, '#3d3d5c', 10);
+    drawButton(bx + bw - 110, by + bh - 46, 100, 36, label, advanceDialogue, '#3d3d5c', 15);
   } else {
     renderTaskOffer(bx, by, bw, bh, contentTop);
   }
@@ -1956,7 +1967,7 @@ function renderDrillSelect() {
   ctx.fillStyle = '#fff';
   ctx.font = '14px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('Choose a drill', canvas.width / 2, 128);
+  ctx.fillText('Choose a drill', canvas.width / 2, 120);
 
   const drills = [
     { key: 'sprint', label: 'Sprint Drill', color: '#2e5c3a', action: () => { trainingState = newPlatformerRun(); } },
@@ -1967,7 +1978,7 @@ function renderDrillSelect() {
     { key: 'freekick', label: 'Free Kick Drill', color: '#6b4a1e', action: () => { fkState = newFreeKickRun(); goToScene('FREEKICK'); } }
   ];
   drills.forEach((d, i) => {
-    const y = 150 + i * 47;
+    const y = 140 + i * 50;
     drawButton(canvas.width / 2 - 100, y, 200, 34, d.label, d.action, d.color, 10);
     const map = DRILL_STAT_MAP[d.key];
     ctx.fillStyle = '#9ab';
@@ -1975,8 +1986,8 @@ function renderDrillSelect() {
     ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}`, canvas.width / 2, y + 34 + 6);
   });
 
-  drawButton(canvas.width / 2 - 100, 444, 95, 30, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
-  drawButton(canvas.width / 2 + 5, 444, 95, 30, 'Tutorial', () => openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES), '#3d3d5c', 10);
+  drawButton(canvas.width / 2 - 100, 460, 95, 34, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
+  drawButton(canvas.width / 2 + 5, 460, 95, 34, 'Tutorial', () => openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES), '#3d3d5c', 10);
 
   if (!saveData.agentDrillsExplained && !dialogue) {
     saveData.agentDrillsExplained = true;
@@ -2162,7 +2173,7 @@ function renderTraining() {
     const pfIm = chFrame('player', p.facing === 'left' ? 'left' : 'right', p.animFrame);
     if (pfIm) {
       const w = 96 * (isDucking ? 1.18 : 1), h = 96 * (isDucking ? 0.62 : 1);
-      ctx.drawImage(pfIm, p.x + PF_PLAYER_W / 2 - w / 2, p.y + PF_PLAYER_H - h + 8, w, h);
+      drawChImg(pfIm, p.x + PF_PLAYER_W / 2 - w / 2, p.y + PF_PLAYER_H - h + 8, w, h);
     } else {
       ctx.fillStyle = '#ffe066';
       ctx.fillRect(p.x, p.y, PF_PLAYER_W, PF_PLAYER_H);
@@ -3149,26 +3160,32 @@ function renderLeague() {
     ctx.textAlign = 'left';
     ctx.font = '8px monospace';
     ctx.fillStyle = '#aaa';
-    let y = 140;
-    ctx.fillText('Pos  Team', 10, y);
-    ctx.fillText('P   W  D  L  Pts', 250, y);
-    y += 15;
+    let y = 150;
+    const cols = [208, 238, 268, 298, 332];
+    ctx.font = '12px monospace';
+    ctx.fillText('Pos Team', 10, y);
+    ctx.textAlign = 'center';
+    ['P', 'W', 'D', 'L', 'Pts'].forEach((h, k) => ctx.fillText(h, cols[k], y));
+    y += 24;
     standings.forEach((t, i) => {
       const pos = i + 1;
-      let color = '#ccc';
-      if (pos === 1) color = '#8ae08a'; // champion — promoted
-      if (saveData.level > 1 && pos === standings.length) color = '#e08a8a'; // bottom — relegated, only once out of the bottom tier
+      let color = '#ddd';
+      if (pos === 1) color = '#8ae08a'; // champion, promoted
+      if (saveData.level > 1 && pos === standings.length) color = '#e08a8a'; // bottom, relegated, only once out of the bottom tier
       if (t.isPlayer) color = '#6ecbff';
       ctx.fillStyle = color;
-      ctx.font = '9px monospace';
-      ctx.fillText(`${pos}. ${t.name}${t.isPlayer ? ' (You)' : ''}`, 10, y);
-      ctx.fillText(`${t.played}  ${t.won}  ${t.drawn}  ${t.lost}  ${t.pts}`, 250, y);
-      y += 15;
+      ctx.font = '13px monospace';
+      ctx.textAlign = 'left';
+      ctx.fillText(`${pos}. ${t.name}${t.isPlayer ? ' (You)' : ''}`.slice(0, 20), 10, y);
+      ctx.textAlign = 'center';
+      [t.played, t.won, t.drawn, t.lost, t.pts].forEach((v, k) => ctx.fillText(String(v), cols[k], y));
+      y += 26;
     });
-    y += 12;
+    ctx.textAlign = 'center';
+    y += 14;
     ctx.fillStyle = '#e0c060';
-    ctx.font = '8px monospace';
-    wrapAndDrawCentered("Champions get the trophy and promotion. Once you're out of the bottom division, finishing bottom means relegation.", canvas.width / 2, y, 320, 11);
+    ctx.font = '12px monospace';
+    wrapAndDrawCentered("Champions get the trophy and promotion. Once you're out of the bottom division, finishing bottom means relegation.", canvas.width / 2, y, 330, 16);
   } else {
     const league = getLeague();
     ctx.textAlign = 'left';
@@ -3567,7 +3584,7 @@ function renderStatusBar() {
   const typeLabel = dayType === 'training' ? 'Training Day' : dayType === 'match' ? 'Match Day' : 'Hub Day';
 
   ctx.fillStyle = '#fff';
-  ctx.font = '11px monospace';
+  ctx.font = 'bold 13px monospace';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
   let label = `Wk ${saveData.week} • ${dayName} (${typeLabel})`;
@@ -3575,14 +3592,14 @@ function renderStatusBar() {
   ctx.fillText(label, 8, 18);
 
   const dayDone = dayType === 'hub' && saveData.hoursUsedToday >= 8;
-  drawButton(canvas.width - 96, 6, 90, 24, dayDone ? 'Next Day ▶' : 'Skip Day ▶', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 10);
+  drawButton(canvas.width - 96, 4, 90, 28, dayDone ? 'Next Day ▶' : 'Skip Day ▶', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 13);
 
-  ctx.fillStyle = '#ccc';
-  ctx.font = '10px monospace';
+  ctx.fillStyle = '#ddd';
+  ctx.font = 'bold 13px monospace';
   ctx.textAlign = 'left';
-  ctx.fillText(`Stamina: ${saveData.stamina}/100`, 8, 48);
+  ctx.fillText(`Stamina ${saveData.stamina}/100`, 8, 46);
 
-  const barX = 108, barY = 43, barW = canvas.width - barX - 12, barH = 10;
+  const barX = 132, barY = 39, barW = canvas.width - barX - 10, barH = 14;
   ctx.fillStyle = '#333';
   ctx.fillRect(barX, barY, barW, barH);
   const pct = saveData.stamina / 100;
