@@ -1548,15 +1548,18 @@ function renderTaskOffer(bx, by, bw, bh, contentTop) {
     });
   } else if (t.type === 'restChoice') {
     const available = Math.max(0, dayHours() - saveData.hoursUsedToday);
-    t.options.forEach((opt, i) => {
-      const actualHours = Math.min(opt.hours, available);
-      const actualStamina = Math.round(opt.staminaDelta * (actualHours / opt.hours));
-      const label = actualHours < opt.hours
-        ? `${opt.label.split(' (')[0]} (only ${actualHours}h left, +${actualStamina} stam)`
-        : opt.label;
-      drawButton(bx + 15, contentTop + i * 32, optW, 28, label, () => {
-        advanceTime(actualHours);
-        saveData.stamina = Math.min(100, saveData.stamina + actualStamina);
+    // only offer rests that fit; any leftover time becomes one "rest of the day" option at the nearest rate
+    const fit = t.options.filter(o => o.hours <= available);
+    const opts = fit.map(o => ({ label: o.label, hours: o.hours, stam: o.staminaDelta }));
+    const top = fit.length ? fit[fit.length - 1] : t.options[0];
+    if (!fit.length || available > top.hours) {
+      const rate = top.staminaDelta / top.hours;
+      opts.push({ label: `Rest of the day (${available}h, +${Math.round(rate * available)} stam)`, hours: available, stam: Math.round(rate * available) });
+    }
+    opts.forEach((opt, i) => {
+      drawButton(bx + 15, contentTop + i * 32, optW, 28, opt.label, () => {
+        advanceTime(opt.hours);
+        saveData.stamina = Math.min(100, saveData.stamina + opt.stam);
         saveGame();
         closeDialogue();
       }, '#2e3d5c', 9);
