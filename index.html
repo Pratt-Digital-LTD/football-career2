@@ -1757,6 +1757,7 @@ const DRILL_STAT_MAP = {
   pass: { main: 'passing', secondary: 'vision' },
   heading: { main: 'heading', secondary: 'strength' },
   fitness: { main: 'stamina', secondary: 'pace' },
+  weights: { main: 'strength', secondary: 'stamina' },
   freekick: { main: 'setPieces', secondary: 'shooting' }
 };
 function applyDrillStatGain(drillType, performanceRatio) {
@@ -2353,6 +2354,7 @@ const DRILL_TUTORIAL_LINES = [
   "Shooting Drill — Shooting, plus Vision. Aim and power against a keeper.",
   "Passing Drill — Passing, plus Vision. Lead the ball to a moving target.",
   "Heading Drill — Heading, plus Strength. Time your jump to meet the ball.",
+  "Weights — Strength, plus Stamina. Bench press: tap LIFT as the marker hits the green. Later reps get harder.",
   "Fitness Drill — Stamina, plus Pace. An endurance run, jump and duck to survive as long as you can.",
   "Free Kick Drill — Set Pieces, plus Shooting. Aim, power, and curve it past a wall.",
   "Pick whichever's weakest if you're chasing the league average, or whatever you fancy — it's your career."
@@ -2364,27 +2366,28 @@ function renderDrillSelect() {
   ctx.fillStyle = '#fff';
   ctx.font = '14px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('Choose a drill', canvas.width / 2, 120);
+  ctx.fillText('Choose a drill', canvas.width / 2, 100);
 
   const drills = [
     { key: 'sprint', label: 'Sprint Drill', color: '#2e5c3a', action: () => { markTrained(); trainingState = newPlatformerRun(); } },
     { key: 'shoot', label: 'Shooting Drill', color: '#5c3a2e', action: () => { markTrained(); trainingState = newShootRun(); } },
     { key: 'pass', label: 'Passing Drill', color: '#2e3a5c', action: () => { markTrained(); trainingState = newPassRun(); } },
     { key: 'heading', label: 'Heading Drill', color: '#5c2e5c', action: () => { markTrained(); trainingState = newHeadingRun(); } },
+    { key: 'weights', label: 'Weights', color: '#4a4a5c', action: () => { markTrained(); trainingState = newWeightsRun(); } },
     { key: 'fitness', label: 'Fitness Drill', color: '#5c5c2e', action: () => { markTrained(); trainingState = newFitnessRun(); } },
     { key: 'freekick', label: 'Free Kick Drill', color: '#6b4a1e', action: () => { fkState = newFreeKickRun(); goToScene('FREEKICK'); } }
   ];
   drills.forEach((d, i) => {
-    const y = 140 + i * 50;
-    drawButton(canvas.width / 2 - 100, y, 200, 34, d.label, d.action, d.color, 10);
+    const y = 128 + i * 44;
+    drawButton(canvas.width / 2 - 100, y, 200, 30, d.label, d.action, d.color, 10);
     const map = DRILL_STAT_MAP[d.key];
     ctx.fillStyle = '#9ab';
     ctx.font = '10px monospace';
-    ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}`, canvas.width / 2, y + 34 + 6);
+    ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}`, canvas.width / 2, y + 30 + 7);
   });
 
-  drawButton(canvas.width / 2 - 100, 460, 95, 34, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
-  drawButton(canvas.width / 2 + 5, 460, 95, 34, 'Tutorial', () => openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES), '#3d3d5c', 10);
+  drawButton(canvas.width / 2 - 100, 480, 95, 34, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
+  drawButton(canvas.width / 2 + 5, 480, 95, 34, 'Tutorial', () => openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES), '#3d3d5c', 10);
 
   if (!saveData.agentDrillsExplained && !dialogue) {
     saveData.agentDrillsExplained = true;
@@ -2393,8 +2396,105 @@ function renderDrillSelect() {
   }
 }
 
+
+// ---------- Weights drill: bench press timing game (feeds Strength) ----------
+const WEIGHTS_REPS = 8;
+function newWeightsRun() {
+  return { drillType: 'weights', rep: 0, good: 0, meterT: 0, dir: 1, lift: 0, liftTarget: 0, shake: 0, feedback: null, feedbackT: 0, resting: 0, complete: false, lastTick: performance.now() };
+}
+function weightsZone(t) {
+  const k = t.rep / (WEIGHTS_REPS - 1);
+  const w = 0.22 - 0.11 * k;                 // zone shrinks as you tire
+  return { lo: 0.5 - w / 2 - 0.12 + ((t.rep * 37) % 24) / 100, w };
+}
+function weightsSweep(t) { return 1.0 - 0.45 * (t.rep / (WEIGHTS_REPS - 1)); }
+function weightsLift() {
+  const t = trainingState;
+  if (!t || t.drillType !== 'weights' || t.complete || t.resting > 0) return;
+  const z = weightsZone(t);
+  const ok = t.meterT >= z.lo && t.meterT <= z.lo + z.w;
+  if (ok) { t.good++; t.liftTarget = 1; t.feedback = 'Good rep!'; t.fbOk = true; }
+  else { t.liftTarget = 0.25; t.shake = 0.5; t.feedback = t.meterT < z.lo ? 'Too early, the bar stalls' : 'Too late, it drops back'; t.fbOk = false; }
+  t.feedbackT = 0.9;
+  t.resting = 0.9;
+}
+function weightsPointer(e) {
+  if (currentScene !== 'TRAINING' || !trainingState || trainingState.drillType !== 'weights' || trainingState.complete) return;
+  const rect = canvas.getBoundingClientRect();
+  const pts = e.touches ? Array.from(e.touches) : [e];
+  for (const p of pts) {
+    const x = (p.clientX - rect.left) * canvas.width / rect.width, y = (p.clientY - rect.top) * canvas.height / rect.height;
+    if (x >= canvas.width / 2 - 110 && x <= canvas.width / 2 + 110 && y >= 470 && y <= 530) { e.preventDefault(); weightsLift(); break; }
+  }
+}
+canvas.addEventListener('touchstart', weightsPointer, { passive: false });
+canvas.addEventListener('mousedown', weightsPointer);
+function renderWeights() {
+  const t = trainingState, now = performance.now();
+  const dt = Math.min(0.05, (now - t.lastTick) / 1000); t.lastTick = now;
+  const cx = canvas.width / 2;
+  if (!t.complete) {
+    if (t.resting > 0) {
+      t.resting -= dt;
+      if (t.resting <= 0) {
+        t.rep++; t.liftTarget = 0; t.meterT = 0; t.dir = 1;
+        if (t.rep >= WEIGHTS_REPS) t.complete = true;
+      }
+    } else {
+      t.meterT += (dt / weightsSweep(t)) * t.dir;
+      if (t.meterT >= 1) { t.meterT = 1; t.dir = -1; }
+      if (t.meterT <= 0) { t.meterT = 0; t.dir = 1; }
+    }
+  }
+  t.lift += (t.liftTarget - t.lift) * Math.min(1, dt * 9);
+  t.shake = Math.max(0, t.shake - dt);
+  t.feedbackT = Math.max(0, t.feedbackT - dt);
+  // gym backdrop
+  ctx.fillStyle = '#26303d'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.fillStyle = '#2f3b4b'; ctx.fillRect(0, 100, canvas.width, 250);
+  for (let i = 0; i < 6; i++) { ctx.fillStyle = i % 2 ? '#3a4658' : '#344052'; ctx.fillRect(i * 60, 100, 4, 250); }
+  ctx.fillStyle = '#7a5a3a'; ctx.fillRect(0, 350, canvas.width, 130);
+  ctx.fillStyle = '#6a4d31'; for (let y = 350; y < 480; y += 26) ctx.fillRect(0, y, canvas.width, 3);
+  ctx.fillStyle = '#c9a23a'; ctx.fillRect(30, 130, 90, 40); ctx.fillStyle = '#26303d'; ctx.font = 'bold 12px monospace'; ctx.textAlign = 'center'; ctx.fillText('NO PAIN', 75, 150);
+  ctx.fillStyle = '#c9a23a'; ctx.fillRect(240, 130, 90, 40); ctx.fillStyle = '#26303d'; ctx.fillText('NO GAIN', 285, 150);
+  // title and counters
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText('Bench press', cx, 76);
+  ctx.font = '12px monospace'; ctx.fillStyle = '#ddd';
+  ctx.fillText(`Rep ${Math.min(t.rep + 1, WEIGHTS_REPS)}/${WEIGHTS_REPS}   Good: ${t.good}`, cx, 96);
+  // bench, lifter and bar
+  const by = 400;
+  ctx.fillStyle = '#222'; ctx.fillRect(cx - 80, by + 14, 8, 36); ctx.fillRect(cx + 72, by + 14, 8, 36);
+  ctx.fillStyle = '#9a3a3a'; ctx.fillRect(cx - 90, by, 180, 16);
+  ctx.fillStyle = '#6a2020'; ctx.fillRect(cx - 90, by + 12, 180, 4);
+  const im = chFrame('player', 'down', 0);
+  if (im) drawChImg(im, cx - 48, by - 90, 96, 96);
+  const barY = by - 24 - t.lift * 70 + (t.shake > 0 ? Math.sin(now / 30) * 3 : 0);
+  ctx.fillStyle = '#222'; ctx.fillRect(cx - 100, by - 18, 8, 30); ctx.fillRect(cx + 92, by - 18, 8, 30);
+  ctx.fillStyle = '#bbb'; ctx.fillRect(cx - 130, barY, 260, 6);
+  for (const sx of [-1, 1]) { ctx.fillStyle = '#333'; ctx.fillRect(cx + sx * 112 - 9, barY - 20, 18, 46); ctx.fillStyle = '#4a7ad0'; ctx.fillRect(cx + sx * 118 - 6, barY - 14, 12, 34); }
+  // meter
+  if (!t.complete) {
+    const z = weightsZone(t), x0 = 30, w = 300, y0 = 440;
+    ctx.fillStyle = 'rgba(0,0,0,0.6)'; ctx.fillRect(x0, y0, w, 20);
+    ctx.fillStyle = '#4fbf5f'; ctx.fillRect(x0 + z.lo * w, y0, z.w * w, 20);
+    ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(x0, y0, w, 20);
+    ctx.fillStyle = '#ffd23f'; ctx.fillRect(x0 + t.meterT * w - 2, y0 - 4, 4, 28);
+    drawButton(cx - 110, 474, 220, 52, 'LIFT!', weightsLift, '#4a6a3a', 16);
+    if (t.feedbackT > 0) { ctx.font = 'bold 13px monospace'; ctx.fillStyle = t.fbOk ? '#8ae08a' : '#e08a8a'; ctx.textAlign = 'center'; ctx.fillText(t.feedback, cx, 548); }
+    drawButton(canvas.width - 90, 10 + 62, 80, 26, 'Leave', () => { trainingState = null; goToScene('HUB'); }, '#5c2e2e', 10);
+  } else {
+    if (!t.statGain) t.statGain = applyDrillStatGain('weights', t.good / WEIGHTS_REPS);
+    ctx.fillStyle = 'rgba(0,0,0,0.75)'; ctx.fillRect(0, 150, canvas.width, 190);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#8ae08a'; ctx.font = 'bold 16px monospace'; ctx.fillText('Session complete!', cx, 182);
+    ctx.fillStyle = '#fff'; ctx.font = '12px monospace'; ctx.fillText(`Good reps: ${t.good}/${WEIGHTS_REPS}`, cx, 210);
+    ctx.fillStyle = '#8ae08a'; ctx.fillText(`${t.statGain.mainLabel} +${t.statGain.mainGain}, ${t.statGain.secondaryLabel} +${t.statGain.secondaryGain}  (Stamina -${t.statGain.staminaCost})`, cx, 236);
+    drawButton(cx - 80, 266, 160, 34, 'Back to Training Menu', () => { trainingState = null; }, '#3d3d5c', 10);
+  }
+}
+
 function renderTraining() {
   if (!trainingState) { renderDrillSelect(); return; }
+  if (trainingState.drillType === 'weights') { renderWeights(); return; }
   const t = trainingState;
   const now = performance.now();
   const dt = Math.min(0.05, (now - t.lastTick) / 1000);
