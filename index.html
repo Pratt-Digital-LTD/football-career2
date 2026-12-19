@@ -517,7 +517,7 @@ function nextDay() {
   if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; payLines = weeklyEconomy(); }
   saveData.hoursUsedToday = 0;
   // sleeping restores some stamina; a higher Stamina stat recovers faster
-  saveData.stamina = Math.min(100, saveData.stamina + 12 + Math.round(effStat('stamina') * 0.2));
+  saveData.stamina = Math.min(100, saveData.stamina + Math.round((12 + effStat('stamina') * 0.2) * restMult()));
   saveGame();
   goToScene('HUB');
   if (payLines && !dialogue) openDialogue('agent', 'The Agent', payLines.concat(sponsorOffers().length && saveData.sponsors.length < sponsorSlots() ? ['A sponsor wants to talk to you. Check Money in the Menu.'] : []));
