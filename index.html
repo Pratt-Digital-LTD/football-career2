@@ -72,6 +72,7 @@ const DEBUG_MODE = true; // <-- flip to false for full build
 const canvas = document.getElementById('gameCanvas');
 const ctx = canvas.getContext('2d');
 ctx.imageSmoothingEnabled = false;
+
 const SAVE_KEY = 'football_career_save_v1';
 
 // ---------- Responsive scaling ----------
@@ -413,7 +414,7 @@ function drawButton(x, y, w, h, label, onClick, color = '#3d3d5c', fontSize = 12
   ctx.strokeStyle = '#8888aa';
   ctx.strokeRect(x, y, w, h);
   ctx.fillStyle = '#fff';
-  ctx.font = `${fontSize}px monospace`;
+  ctx.font = `${Math.max(fontSize, 11)}px monospace`;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, x + w / 2, y + h / 2);
@@ -1269,8 +1270,8 @@ function renderDialogueBox() {
   ctx.fillText(dialogue.name, bx + 10, by + 18);
 
   ctx.fillStyle = '#fff';
-  ctx.font = '10px monospace';
-  const textEndY = wrapAndDraw(dialogue.lines[dialogue.lineIndex] || '', bx + 10, by + 36, bw - 20, 13);
+  ctx.font = '12px monospace';
+  const textEndY = wrapAndDraw(dialogue.lines[dialogue.lineIndex] || '', bx + 10, by + 38, bw - 20, 16);
   const contentTop = textEndY + 24;
 
   if (!dialogue.showTask) {
@@ -1935,7 +1936,7 @@ function renderDrillSelect() {
   ctx.fillStyle = '#fff';
   ctx.font = '14px monospace';
   ctx.textAlign = 'center';
-  ctx.fillText('Choose a drill', canvas.width / 2, 140);
+  ctx.fillText('Choose a drill', canvas.width / 2, 128);
 
   const drills = [
     { key: 'sprint', label: 'Sprint Drill', color: '#2e5c3a', action: () => { trainingState = newPlatformerRun(); } },
@@ -1946,16 +1947,16 @@ function renderDrillSelect() {
     { key: 'freekick', label: 'Free Kick Drill', color: '#6b4a1e', action: () => { fkState = newFreeKickRun(); goToScene('FREEKICK'); } }
   ];
   drills.forEach((d, i) => {
-    const y = 162 + i * 44;
+    const y = 150 + i * 47;
     drawButton(canvas.width / 2 - 100, y, 200, 34, d.label, d.action, d.color, 10);
     const map = DRILL_STAT_MAP[d.key];
     ctx.fillStyle = '#9ab';
-    ctx.font = '8px monospace';
-    ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}`, canvas.width / 2, y + 34 + 9);
+    ctx.font = '10px monospace';
+    ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}`, canvas.width / 2, y + 34 + 6);
   });
 
-  drawButton(canvas.width / 2 - 100, 440, 95, 30, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
-  drawButton(canvas.width / 2 + 5, 440, 95, 30, 'Tutorial', () => openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES), '#3d3d5c', 10);
+  drawButton(canvas.width / 2 - 100, 444, 95, 30, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
+  drawButton(canvas.width / 2 + 5, 444, 95, 30, 'Tutorial', () => openDialogue('agent', 'The Agent', DRILL_TUTORIAL_LINES), '#3d3d5c', 10);
 
   if (!saveData.agentDrillsExplained && !dialogue) {
     saveData.agentDrillsExplained = true;
