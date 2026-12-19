@@ -157,7 +157,32 @@ function defaultSave() {
 
 let saveData = null;
 
+// ---- Stat scaling and perks ----
+// How a stat compares with what's normal for this division, as a multiplier on timing
+// windows and success odds: 1.0 = par, below par is harder, above par is easier.
+function statScale(stat, perPoint = 0.012) {
+  const v = (saveData && saveData.sportingStats && saveData.sportingStats[stat]) || 0;
+  return Math.max(0.7, Math.min(1.8, 1 + (v - leagueBaseline()) * perPoint));
+}
+// perks come from hub outcomes (relationships built through NPC tasks), never from drills
+const PERKS = {
+  coachTip: { name: "Gaffer's Tip", event: 'header', rel: 'manager', need: 6, desc: 'Widens your header timing window once per match.' },
+  oneTwo:   { name: 'One-Two',      event: 'pass',   rel: 'teammates', need: 6, desc: 'Your teammate makes the run: the attacking pass is guaranteed once per match.' },
+  crowdRoar:{ name: 'Crowd Roar',   event: 'finish', rel: 'fans', need: 6, desc: 'The crowd lifts you: bigger scoring zones on one finish per match.' }
+};
+function checkPerkUnlocks() {
+  if (!saveData || !saveData.relationshipStats) return;
+  if (!saveData.perks) saveData.perks = [];
+  for (const id in PERKS) {
+    const p = PERKS[id];
+    if (!saveData.perks.includes(id) && saveData.relationshipStats[p.rel] >= p.need) {
+      saveData.perks.push(id);
+      saveData.perkToast = { text: 'Perk unlocked: ' + p.name, until: Date.now() + 4500 };
+    }
+  }
+}
 function saveGame() {
+  checkPerkUnlocks();
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(saveData));
     return true;
@@ -213,6 +238,85 @@ function archiveSeason() {
   saveData.seasonAssists = 0;
   saveData.season++;
   saveGame();
+}
+
+// ---- Season end: results, promotion/relegation and transfer offers ----
+const CLUB_NAMES_BY_LEVEL = [['Local FC', 'Dunmere Rangers'], ['Harbourside Town', 'Stonebridge Rovers'], ['Northgate City', 'Eastfield Athletic'], ['Royal Metropolitan', 'Capital United']];
+function buildSeasonEnd() {
+  const standings = sortedStandings();
+  const pos = standings.findIndex(t => t.isPlayer) + 1;
+  const me = standings[pos - 1];
+  let outcome = 'safe';
+  if (pos === 1) outcome = 'promoted';
+  else if (pos === standings.length && saveData.level > 1) outcome = 'relegated';
+  const newLevel = outcome === 'promoted' ? Math.min(4, saveData.level + 1) : outcome === 'relegated' ? saveData.level - 1 : saveData.level;
+  const offers = [{ id: 'stay', label: `Stay at ${saveData.club}`, desc: outcome === 'promoted' ? 'Promoted together. A tougher league awaits.' : outcome === 'relegated' ? 'Fight back from the lower division.' : 'Another season, same club.' }];
+  const scouted = saveData.buzz >= BUZZ_SCOUT_THRESHOLD || outcome === 'promoted';
+  if (scouted) {
+    const targetLevel = Math.min(4, newLevel + (saveData.buzz >= BUZZ_SCOUT_THRESHOLD ? 1 : 0));
+    const options = CLUB_NAMES_BY_LEVEL[targetLevel - 1].filter(n => n !== saveData.club);
+    if (options.length) {
+      const club = options[Math.floor(Math.random() * options.length)];
+      offers.push({ id: 'move', club, level: targetLevel, label: `Join ${club}`, desc: targetLevel > newLevel ? 'Scouts liked what they saw. A step up the pyramid.' : 'A fresh start at a new club.' });
+    }
+  }
+  saveData.seasonEnd = { pos, of: standings.length, pts: me.pts, won: me.won, drawn: me.drawn, lost: me.lost, goals: saveData.seasonGoals, assists: saveData.seasonAssists, season: saveData.season, outcome, newLevel, offers };
+}
+function applySeasonChoice(offer) {
+  const se = saveData.seasonEnd;
+  if (!se) return;
+  if (offer.id === 'move') {
+    saveData.clubHistory.push({ club: saveData.club, goals: saveData.clubGoals, assists: saveData.clubAssists });
+    saveData.clubGoals = 0; saveData.clubAssists = 0;
+    saveData.club = offer.club;
+    saveData.level = offer.level;
+  } else {
+    saveData.level = se.newLevel;
+  }
+  archiveSeason();
+  saveData.chapter = 'preseason';
+  saveData.week = 0; saveData.dayIndex = 0; saveData.hoursUsedToday = 0;
+  saveData.matchPlayedThisWeek = false;
+  saveData.league = null;
+  saveData.seasonEnd = null;
+  saveData.stamina = 100;
+  saveData.buzz = Math.round(saveData.buzz / 2);
+  try { weeklyTaskRefresh(); } catch (e) {}
+  saveGame();
+  goToScene('HUB');
+}
+function renderSeasonEnd() {
+  const se = saveData.seasonEnd;
+  if (!se) { goToScene('HUB'); return; }
+  ctx.fillStyle = '#16222f';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  const cx = canvas.width / 2;
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd766';
+  ctx.font = 'bold 20px monospace';
+  ctx.fillText(`Season ${se.season} complete`, cx, 100);
+  const ord = n => n + (['th', 'st', 'nd', 'rd'][(n % 100 > 10 && n % 100 < 14) ? 0 : Math.min(n % 10, 4) % 4] || 'th');
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText(`${saveData.club} finished ${ord(se.pos)} of ${se.of}`, cx, 135);
+  ctx.font = '14px monospace';
+  ctx.fillText(`W${se.won}  D${se.drawn}  L${se.lost}   ${se.pts} pts`, cx, 162);
+  ctx.fillText(`Your season: ${se.goals} goals, ${se.assists} assists`, cx, 186);
+  const col = se.outcome === 'promoted' ? '#8ae08a' : se.outcome === 'relegated' ? '#e08a8a' : '#e0c060';
+  ctx.fillStyle = col;
+  ctx.font = 'bold 16px monospace';
+  ctx.fillText(se.outcome === 'promoted' ? 'CHAMPIONS! Promoted' : se.outcome === 'relegated' ? 'Relegated' : 'Safe in mid-table', cx, 225);
+  ctx.fillStyle = '#fff';
+  ctx.font = '14px monospace';
+  ctx.fillText('Where next?', cx, 270);
+  let y = 290;
+  for (const offer of se.offers) {
+    drawButton(20, y, 320, 44, offer.label, () => applySeasonChoice(offer), '#2e4d2e', 16);
+    ctx.fillStyle = '#c8c8d8';
+    ctx.font = '13px monospace';
+    wrapAndDrawCentered(offer.desc, cx, y + 62, 300, 16);
+    y += 110;
+  }
 }
 
 function getPlayerName() {
@@ -394,7 +498,7 @@ function loadSprite(name, src) {
   return img;
 }
 
-const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE'];
+const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND'];
 let currentScene = 'TITLE';
 let buttons = [];
 
@@ -2313,7 +2417,16 @@ function leagueBaseline() {
 }
 
 // ---- League: table, fixtures, lightweight simulation of the rest of the division ----
-const LEAGUE_TEAM_NAMES = ["Rivermead Town", "Ashby Athletic", "Kingsbridge FC", "Millfield Rovers", "Oakwell United"];
+const LEAGUE_NAMES_BY_LEVEL = [
+  ["Rivermead Town", "Ashby Athletic", "Kingsbridge FC", "Millfield Rovers", "Oakwell United", "Dunmere Rangers"],
+  ["Harbourside Town", "Stonebridge Rovers", "Millbrook United", "Eastgate Athletic", "Fenwick Albion", "Local FC"],
+  ["Northgate City", "Eastfield Athletic", "Kingsway Wanderers", "Redcliffe Rovers", "Thornbury Town", "Harbourside Town"],
+  ["Royal Metropolitan", "Capital United", "Marlow Athletic", "Sovereign FC", "Ironbridge City", "Northgate City"]
+];
+function leagueNames() {
+  const list = LEAGUE_NAMES_BY_LEVEL[Math.max(0, Math.min(3, saveData.level - 1))];
+  return list.filter(n => n !== saveData.club).slice(0, 5);
+}
 
 function newLeagueTeam(name, isPlayer) {
   return {
@@ -2324,7 +2437,7 @@ function newLeagueTeam(name, isPlayer) {
 }
 
 function generateFixtures() {
-  const opponents = LEAGUE_TEAM_NAMES.slice();
+  const opponents = leagueNames();
   const preseason = [];
   for (let i = 0; i < 3; i++) {
     preseason.push({ opponent: opponents[Math.floor(Math.random() * opponents.length)], home: Math.random() < 0.5, isPreseason: true, played: false, result: null });
@@ -2340,10 +2453,10 @@ function generateFixtures() {
 }
 
 function getLeague() {
-  const wrongSize = saveData.league && saveData.league.teams.length !== LEAGUE_TEAM_NAMES.length + 1;
+  const wrongSize = saveData.league && saveData.league.teams.length !== leagueNames().length + 1;
   if (!saveData.league || wrongSize) {
     const teams = [newLeagueTeam(saveData.club, true)];
-    for (const name of LEAGUE_TEAM_NAMES) teams.push(newLeagueTeam(name, false));
+    for (const name of leagueNames()) teams.push(newLeagueTeam(name, false));
     saveData.league = { teams, fixtures: generateFixtures(), fixtureIndex: 0 };
     saveGame();
   }
@@ -2394,6 +2507,7 @@ function processLeagueGameweek(gf, ga) {
     }
   }
   league.fixtureIndex++;
+  if (league.fixtureIndex >= league.fixtures.length && !saveData.seasonEnd) buildSeasonEnd();
   saveGame();
 }
 
@@ -2490,7 +2604,8 @@ function startMatch() {
     beats, beatIndex: 0, opponentName, isHome,
     homeScore: 0, awayScore: 0,
     eventLog: [], missingTypes, opponentDiff,
-    eventSub: null // holds whatever sub-state the current inline event needs
+    eventSub: null, // holds whatever sub-state the current inline event needs
+    perksUsed: {}, perkActive: null
   };
 }
 
@@ -2505,6 +2620,7 @@ function matchAdvanceBeat() {
 
   m.beatIndex++;
   m.eventSub = null;
+  m.perkActive = null;
 
   const newBeat = matchCurrentBeat();
   if (newBeat) {
@@ -2543,6 +2659,29 @@ function matchLogEvent(type, success) {
   if (track) saveData.relationshipStats[track] = Math.max(0, saveData.relationshipStats[track] + (success ? 1 : -1));
 }
 
+function matchActivatePerk(id) {
+  const m = matchState, s = m && m.eventSub;
+  if (!s || s.resolved || m.perksUsed[id]) return;
+  m.perksUsed[id] = true;
+  m.perkActive = id;
+  if (id === 'coachTip') { s.sweetLo -= 18; s.sweetHi += 18; }
+  if (id === 'crowdRoar') { s.zoneLo -= 0.05; s.zoneHi += 0.05; s.zoneLo2 -= 0.05; s.zoneHi2 += 0.05; }
+}
+function drawPerkButton(type) {
+  const m = matchState;
+  if (!m || !m.eventSub || m.eventSub.resolved) return;
+  for (const id in PERKS) {
+    const p = PERKS[id];
+    if (p.event !== type || !(saveData.perks || []).includes(id)) continue;
+    if (m.perkActive === id) {
+      ctx.fillStyle = '#ffd23f'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center';
+      ctx.fillText('Perk active: ' + p.name, canvas.width / 2, 545);
+    } else if (!m.perksUsed[id]) {
+      drawButton(canvas.width / 2 - 115, 516, 230, 42, 'PERK: ' + p.name, () => matchActivatePerk(id), '#6b4f1d', 14);
+    }
+  }
+}
+
 // ---- Header event (inline, single moment) ----
 const HEADER_WIN_TEXTS = ["Flicked it on brilliantly!", "Powered header, teammate's through!", "Nodded it down perfectly!"];
 const HEADER_MISS_TEXTS = ["Miss-timed the jump.", "Got underneath it, no contact.", "Ball drifted just out of reach."];
@@ -2558,7 +2697,8 @@ function matchStartHeader() {
   const isChance = Math.random() < 0.33;
   // chance headers come in as a looping cross from one wing rather than straight down
   const crossFrom = Math.random() < 0.5 ? 70 : 310;
-  matchState.eventSub = { y: 40, speed: 185, sweetLo: 255, sweetHi: 285, resolved: false, isChance, travelT: 0, travelStart: null, crossFrom };
+  const hw = 15 * statScale('heading');
+  matchState.eventSub = { y: 40, speed: 185, sweetLo: 270 - hw, sweetHi: 270 + hw, resolved: false, isChance, travelT: 0, travelStart: null, crossFrom };
 }
 function matchUpdateHeader(dt) {
   const s = matchState.eventSub;
@@ -2618,10 +2758,11 @@ function matchHeaderBallPos(s) {
 // zones left-to-right: wide (miss) | green (score) | keeper (miss) | green (score) | wide (miss)
 const FINISH_WIDE = 0.17, FINISH_GREEN = 0.08; // keeper covers the remaining middle band
 function matchStartFinish() {
+  const g = Math.max(0.05, Math.min(0.15, FINISH_GREEN * statScale('shooting')));
   matchState.eventSub = {
     meterT: 0, meterDir: 1,
-    zoneLo: FINISH_WIDE, zoneHi: FINISH_WIDE + FINISH_GREEN,           // left green band
-    zoneLo2: 1 - FINISH_WIDE - FINISH_GREEN, zoneHi2: 1 - FINISH_WIDE, // right green band
+    zoneLo: FINISH_WIDE, zoneHi: FINISH_WIDE + g,           // left green band
+    zoneLo2: 1 - FINISH_WIDE - g, zoneHi2: 1 - FINISH_WIDE, // right green band
     resolved: false, travelT: 0
   };
 }
@@ -2687,7 +2828,7 @@ function matchUpdatePass(dt) {
     return;
   }
   s.stepTimer += dt;
-  if (s.stepTimer >= PASS_STEP_TIME) {
+  if (s.stepTimer >= PASS_STEP_TIME * statScale('vision', 0.008)) {
     s.stepTimer = 0;
     s.stepIndex = (s.stepIndex + 1) % 3;
     if (s.stepIndex === 0) {
@@ -2717,11 +2858,12 @@ function matchPickTeammate() {
       ? `Intercepted! Their marker read ${name} all the way.`
       : `Half-blocked — the ball breaks loose and they clear it.`;
   } else if (role === 'attacking') {
-    const roll = Math.random();
+    const th = Math.max(0.4, Math.min(0.88, 0.75 - (statScale('passing') - 1) * 0.3));
+    const roll = matchState.perkActive === 'oneTwo' ? 1 : Math.random();
     if (roll < 0.4) {
       s.success = false;
       s.text = `Snuffed out — the defender recovers just in time.`;
-    } else if (roll < 0.75) {
+    } else if (roll < th) {
       s.success = false;
       s.text = `A half-chance, but it comes to nothing.`;
     } else {
@@ -2783,12 +2925,17 @@ const FK_ATTEMPTS = 5;
 const FK_HELPER_ATTEMPTS = 5;                  // all attempts show the green zone for now — going blind on later attempts is a later-game feature, not yet wired to anything
 // these define the actual "green zone" boundaries — used identically by both what's
 // drawn on screen and what's checked for scoring, so there's never a mismatch between them
-const FK_POWER_GOOD_LO = 52, FK_POWER_GOOD_HI = 62;
-const FK_CURVE_GOOD_HALF = 15; // +/- around the curve that lands dead centre
+let FK_POWER_GOOD_LO = 52, FK_POWER_GOOD_HI = 62;
+let FK_CURVE_GOOD_HALF = 15; // +/- around the curve that lands dead centre
 const FK_GOAL_SPRITE = loadSprite('fk_goal', 'art/train/goal.png');
 const FK_DUMMY_SPRITE = loadSprite('fk_dummy', 'furniture-training-dummy.png');
 
 function newFreeKickRun(attempts = FK_ATTEMPTS, onComplete = null) {
+  { // set pieces stat sets how forgiving the green zones are
+    const sc = statScale('setPieces');
+    FK_POWER_GOOD_LO = Math.round(57 - 5 * sc); FK_POWER_GOOD_HI = Math.round(57 + 5 * sc);
+    FK_CURVE_GOOD_HALF = Math.round(15 * sc);
+  }
   return {
     attempts,
     onComplete, // optional callback fired once the whole set of attempts is done — used by match mode
@@ -3412,6 +3559,7 @@ function renderMatch() {
     else if (beat.type === 'pass') matchStartPass();
   }
   const s = m.eventSub;
+  drawPerkButton(beat.type);
 
   if (beat.type === 'header') {
     matchUpdateHeader(dt);
@@ -3674,9 +3822,9 @@ function renderDebugOverlay() {
   const panelX = canvas.width - panelW - 4;
   const panelY = STATUS_BAR_H + 36;
   ctx.fillStyle = 'rgba(0,0,0,0.88)';
-  ctx.fillRect(panelX, panelY, panelW, 80);
+  ctx.fillRect(panelX, panelY, panelW, 118);
   ctx.strokeStyle = '#888';
-  ctx.strokeRect(panelX, panelY, panelW, 80);
+  ctx.strokeRect(panelX, panelY, panelW, 118);
 
   drawButton(panelX + 4, panelY + 4, bw, 32, 'Hub', () => goToScene('HUB'), '#553', 9);
   drawButton(panelX + 4 + bw + gap, panelY + 4, bw, 32, 'Training', () => goToScene('TRAINING'), '#553', 9);
@@ -3688,6 +3836,9 @@ function renderDebugOverlay() {
     saveGame();
   }, '#535', 9);
   drawButton(panelX + 4 + bw + gap, panelY + 42, bw, 32, 'Reset Save', () => resetSave(), '#733', 9);
+  drawButton(panelX + 4, panelY + 80, bw, 32, 'Max Stats', () => { for (const k in saveData.sportingStats) saveData.sportingStats[k] = 80; saveGame(); }, '#355', 9);
+  drawButton(panelX + 4 + bw + gap, panelY + 80, bw, 32, 'All Perks', () => { for (const k in saveData.relationshipStats) saveData.relationshipStats[k] = 10; saveGame(); }, '#355', 9);
+  drawButton(panelX + 4 + (bw + gap) * 2, panelY + 80, bw, 32, 'End Season', () => { const l = getLeague(); l.fixtureIndex = l.fixtures.length; buildSeasonEnd(); saveGame(); goToScene('SEASONEND'); }, '#733', 9);
   drawButton(panelX + 4 + (bw + gap) * 2, panelY + 42, bw, 32, showSaveDump ? 'Hide Save' : 'Show Save', () => {
     showSaveDump = !showSaveDump;
   }, '#355', 9);
@@ -3719,9 +3870,18 @@ function render() {
     case 'STATS': renderStats(); break;
     case 'CAREER': renderCareerStats(); break;
     case 'LEAGUE': renderLeague(); break;
+    case 'SEASONEND': renderSeasonEnd(); break;
   }
+  if (saveData && saveData.seasonEnd && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('SEASONEND');
 
   if (currentScene !== 'TITLE') renderStatusBar();
+  if (saveData && saveData.perkToast && Date.now() < saveData.perkToast.until) {
+    ctx.fillStyle = 'rgba(107,79,29,0.95)';
+    ctx.fillRect(20, 76, canvas.width - 40, 34);
+    ctx.strokeStyle = '#ffd766'; ctx.strokeRect(20, 76, canvas.width - 40, 34);
+    ctx.fillStyle = '#ffd766'; ctx.font = 'bold 14px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(saveData.perkToast.text, canvas.width / 2, 98);
+  }
 
   if (DEBUG_MODE) {
     renderDebugOverlay();
