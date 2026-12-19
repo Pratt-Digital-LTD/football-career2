@@ -138,6 +138,7 @@ function defaultSave() {
     seasonHistory: [], // past seasons: [{season, goals, assists}] — filled in whenever a season ends
     league: null, // generated lazily on first access via getLeague()
     matchPlayedThisWeek: false,
+    trainedStamp: -1,
     stamina: 100,
 
     currentTaskId: { manager: null, teammates: null, fans: null },
@@ -2364,11 +2365,11 @@ function renderDrillSelect() {
   ctx.fillText('Choose a drill', canvas.width / 2, 120);
 
   const drills = [
-    { key: 'sprint', label: 'Sprint Drill', color: '#2e5c3a', action: () => { trainingState = newPlatformerRun(); } },
-    { key: 'shoot', label: 'Shooting Drill', color: '#5c3a2e', action: () => { trainingState = newShootRun(); } },
-    { key: 'pass', label: 'Passing Drill', color: '#2e3a5c', action: () => { trainingState = newPassRun(); } },
-    { key: 'heading', label: 'Heading Drill', color: '#5c2e5c', action: () => { trainingState = newHeadingRun(); } },
-    { key: 'fitness', label: 'Fitness Drill', color: '#5c5c2e', action: () => { trainingState = newFitnessRun(); } },
+    { key: 'sprint', label: 'Sprint Drill', color: '#2e5c3a', action: () => { markTrained(); trainingState = newPlatformerRun(); } },
+    { key: 'shoot', label: 'Shooting Drill', color: '#5c3a2e', action: () => { markTrained(); trainingState = newShootRun(); } },
+    { key: 'pass', label: 'Passing Drill', color: '#2e3a5c', action: () => { markTrained(); trainingState = newPassRun(); } },
+    { key: 'heading', label: 'Heading Drill', color: '#5c2e5c', action: () => { markTrained(); trainingState = newHeadingRun(); } },
+    { key: 'fitness', label: 'Fitness Drill', color: '#5c5c2e', action: () => { markTrained(); trainingState = newFitnessRun(); } },
     { key: 'freekick', label: 'Free Kick Drill', color: '#6b4a1e', action: () => { fkState = newFreeKickRun(); goToScene('FREEKICK'); } }
   ];
   drills.forEach((d, i) => {
@@ -4157,39 +4158,59 @@ function renderStatusBar() {
 }
 
 let pendingConfirm = null;
+function dayStamp() { return saveData.week * 7 + saveData.dayIndex; }
+function markTrained() { saveData.trainedStamp = dayStamp(); saveGame(); }
+function trainedToday() { return saveData.trainedStamp === dayStamp(); }
 function requestNextDay() {
   const dayType = getDayType(saveData.dayIndex);
-  if (dayType === 'hub' && saveData.hoursUsedToday < dayHours()) {
-    pendingConfirm = 'skipDay';
-  } else {
-    nextDay();
+  if (dayType === 'match' && !saveData.matchPlayedThisWeek) pendingConfirm = 'skipMatch';
+  else if (dayType === 'training' && !trainedToday()) pendingConfirm = 'skipTraining';
+  else if (dayType === 'hub' && saveData.hoursUsedToday < dayHours()) pendingConfirm = 'skipDay';
+  else nextDay();
+}
+function addRel(track, d) { saveData.relationshipStats[track] = Math.max(0, (saveData.relationshipStats[track] || 0) + d); }
+function skipPenalty(kind) {
+  if (kind === 'skipTraining') { addRel('manager', -3); addRel('teammates', -3); }
+  else if (kind === 'skipMatch') {
+    addRel('manager', -6); addRel('teammates', -6); addRel('fans', -4);
+    saveData.buzz = Math.max(0, saveData.buzz - 5);
+    processLeagueGameweek(0, 3);
+    saveData.matchPlayedThisWeek = true;
   }
 }
 
 function renderAgentSkipConfirm() {
   ctx.fillStyle = 'rgba(0,0,0,0.7)';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-  const bx = 30, by = 240, bw = 300, bh = 160;
+  const kind = pendingConfirm;
+  const bx = 24, by = 200, bw = 312, bh = 250;
   ctx.fillStyle = '#2a2a44';
   ctx.fillRect(bx, by, bw, bh);
-  ctx.strokeStyle = '#8888cc';
+  ctx.strokeStyle = kind === 'skipDay' ? '#8888cc' : '#cc8866';
   ctx.strokeRect(bx, by, bw, bh);
-
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillStyle = '#ffd766';
-  ctx.font = 'bold 12px monospace';
-  ctx.fillText('THE AGENT', canvas.width / 2, by + 22);
-
-  const hoursLeft = dayHours() - saveData.hoursUsedToday;
+  ctx.font = 'bold 14px monospace';
+  const title = kind === 'skipMatch' ? "IT'S MATCH DAY!" : kind === 'skipTraining' ? "IT'S A TRAINING DAY" : 'THE AGENT';
+  ctx.fillText(title, canvas.width / 2, by + 24);
   ctx.fillStyle = '#fff';
-  ctx.font = '10px monospace';
-  ctx.fillText(`You've still got ${hoursLeft}h free today.`, canvas.width / 2, by + 48);
-  ctx.fillText('Sure you want to call it?', canvas.width / 2, by + 64);
-
-  drawButton(bx + 20, by + 90, bw - 40, 30, 'Skip Anyway', () => { pendingConfirm = null; nextDay(); }, '#775f1a');
-  drawButton(bx + 20, by + 124, bw - 40, 26, 'Keep Going', () => { pendingConfirm = null; }, '#2e4d2e');
+  ctx.font = '12px monospace';
+  let lines;
+  if (kind === 'skipMatch') lines = ['You haven\'t played yet.', 'Skipping means a forfeit loss,', 'and the club, your teammates and', 'the fans will not forgive it.'];
+  else if (kind === 'skipTraining') lines = ['You haven\'t trained yet today.', 'Skipping it will annoy the manager', 'and your teammates.'];
+  else {
+    const h = dayHours() - saveData.hoursUsedToday;
+    lines = [`You've still got ${h}h free today.`, saveData.stamina < 50 ? 'Stamina is low. A rest would help.' : 'Do a task for someone, or rest up.'];
+  }
+  lines.forEach((l, i) => ctx.fillText(l, canvas.width / 2, by + 54 + i * 18));
+  const bY = by + 54 + lines.length * 18 + 14;
+  if (kind === 'skipMatch') drawButton(bx + 20, bY, bw - 40, 34, 'Go to Match', () => { pendingConfirm = null; goToScene('MATCH'); }, '#7d3a3a', 14);
+  else if (kind === 'skipTraining') drawButton(bx + 20, bY, bw - 40, 34, 'Go to Training', () => { pendingConfirm = null; goToScene('TRAINING'); }, '#3a7d3a', 14);
+  else drawButton(bx + 20, bY, bw - 40, 34, 'Keep Going', () => { pendingConfirm = null; }, '#2e4d2e', 14);
+  drawButton(bx + 20, bY + 42, bw - 40, 30, kind === 'skipDay' ? 'Skip Anyway' : 'Skip Anyway (costs you)', () => {
+    pendingConfirm = null; skipPenalty(kind); nextDay();
+  }, '#775f1a', 12);
 }
 
 let lastFrameTime = performance.now();
@@ -4290,7 +4311,7 @@ function render() {
     if (showSaveDump) renderSaveDump();
   }
 
-  if (pendingConfirm === 'skipDay') {
+  if (pendingConfirm) {
     buttons = [];
     renderAgentSkipConfirm();
   } else if (dialogue) {
