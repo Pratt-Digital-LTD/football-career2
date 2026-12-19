@@ -274,10 +274,10 @@ function statScale(stat, perPoint = 0.012) {
 }
 // perks come from hub outcomes (relationships built through NPC tasks), never from drills
 const PERKS = {
-  coachTip: { name: "Gaffer's Tip", event: 'header', rel: 'manager', need: 6, desc: 'Widens your header timing window once per match.' },
-  oneTwo:   { name: 'One-Two',      event: 'pass',   rel: 'teammates', need: 6, desc: 'Your teammate makes the run: the attacking pass is guaranteed once per match.' },
-  setPlan:  { name: 'Dead Ball Plan', event: 'freekick', rel: 'manager', need: 12, desc: 'Wider power and curve zones on your free kick once per match.' },
-  crowdRoar:{ name: 'Crowd Roar',   event: 'finish', rel: 'fans', need: 6, desc: 'The crowd lifts you: bigger scoring zones on one finish per match.' }
+  coachTip: { name: "Gaffer's Tip", event: 'header', rel: 'manager', need: 15, desc: 'Widens your header timing window once per match.' },
+  oneTwo:   { name: 'One-Two',      event: 'pass',   rel: 'teammates', need: 18, desc: 'Your teammate makes the run: the attacking pass is guaranteed once per match.' },
+  setPlan:  { name: 'Dead Ball Plan', event: 'freekick', rel: 'manager', need: 30, desc: 'Wider power and curve zones on your free kick once per match.' },
+  crowdRoar:{ name: 'Crowd Roar',   event: 'finish', rel: 'fans', need: 24, desc: 'The crowd lifts you: bigger scoring zones on one finish per match.' }
 };
 function checkPerkUnlocks() {
   if (!saveData || !saveData.relationshipStats) return;
@@ -516,6 +516,8 @@ function nextDay() {
   let payLines = null;
   if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; payLines = weeklyEconomy(); }
   saveData.hoursUsedToday = 0;
+  // sleeping restores some stamina; a higher Stamina stat recovers faster
+  saveData.stamina = Math.min(100, saveData.stamina + 12 + Math.round(effStat('stamina') * 0.2));
   saveGame();
   goToScene('HUB');
   if (payLines && !dialogue) openDialogue('agent', 'The Agent', payLines.concat(sponsorOffers().length && saveData.sponsors.length < sponsorSlots() ? ['A sponsor wants to talk to you. Check Money in the Menu.'] : []));
@@ -1475,9 +1477,9 @@ function renderMenuPanel() {
     items.push({ label: 'Rest', color: '#2e3d5c', onClick: () => {
       openDialogue('rest', 'Take a breather', ['How long do you want to rest?'], {
         taskDef: { type: 'restChoice', options: [
-          { label: `Short Rest (2h, +${Math.round(15 * restMult())} stam)`, hours: 2, staminaDelta: Math.round(15 * restMult()) },
-          { label: `Medium Rest (4h, +${Math.round(40 * restMult())} stam)`, hours: 4, staminaDelta: Math.round(40 * restMult()) },
-          { label: `Long Rest (8h, +${Math.round(85 * restMult())} stam)`, hours: 8, staminaDelta: Math.round(85 * restMult()) }
+          { label: `Short Rest (2h, +${Math.round(20 * restMult())} stam)`, hours: 2, staminaDelta: Math.round(20 * restMult()) },
+          { label: `Medium Rest (4h, +${Math.round(55 * restMult())} stam)`, hours: 4, staminaDelta: Math.round(55 * restMult()) },
+          { label: `Full Day Rest (8h, back to full)`, hours: 8, staminaDelta: 100 }
         ] }
       });
       menuOpen = false;
@@ -2039,10 +2041,11 @@ function matchInActionZone(x, y) {
   if (!matchState) return null;
   const beat = matchCurrentBeat();
   if (!beat || beat.kind !== 'event') return null;
+  if (matchState.eventSub && matchState.eventSub.resolved) return null; // Continue buttons live in the same spots
   const cx = canvas.width / 2;
   if (beat.type === 'header' && x >= cx - 100 && x <= cx + 100 && y >= 414 && y <= 464) return 'header';
   if (beat.type === 'finish' && x >= cx - 100 && x <= cx + 100 && y >= 360 && y <= 410) return 'finish';
-  if (beat.type === 'pass' && x >= cx - 100 && x <= cx + 100 && y >= 334 && y <= 384) return 'pass';
+  if (beat.type === 'pass' && x >= cx - 100 && x <= cx + 100 && y >= 518 && y <= 568) return 'pass';
   if ((beat.type === 'tackle' || beat.type === 'intercept') && x >= cx - 100 && x <= cx + 100 && y >= 434 && y <= 484) return 'defend';
   return null;
 }
@@ -2365,6 +2368,10 @@ const DRILL_TUTORIAL_LINES = [
 ];
 
 function renderDrillSelect() {
+  if (saveData.stamina < 50 && saveData.staminaWarnStamp !== dayStamp() && !dialogue && trainingState === null) {
+    saveData.staminaWarnStamp = dayStamp(); saveGame();
+    openDialogue('agent', 'The Agent', [`Stamina's at ${saveData.stamina}/100. Careful, each drill costs 35.`, "Don't wear yourself out. You'll need energy for the match and for the people around the club. A rest on a hub day tops you right back up."]);
+  }
   ctx.fillStyle = '#233';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = '#fff';
