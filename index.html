@@ -1137,6 +1137,7 @@ function getAgentLines() {
   return [
     "That's everyone — Manager, Deano, and Sheila all met. There's a kit man knocking about too if you fancy it, no pressure.",
     "Keep visiting them regularly though — relationships fade if you neglect them, and each one usually has a fresh task waiting when you stop by.",
+    "From here you can move time on with Skip Day (top right). It will warn you before you miss a training day or a match, so you won't lose one by accident.",
     "Your first training session will be waiting on the next drill day. I'm always just a tap away on that AGENT button if you need me."
   ];
 }
@@ -4365,6 +4366,11 @@ function dayStamp() { return saveData.week * 7 + saveData.dayIndex; }
 function markTrained() { saveData.trainedStamp = dayStamp(); saveGame(); }
 function trainedToday() { return saveData.trainedStamp === dayStamp(); }
 function requestNextDay() {
+  if (introStage() !== 'done') {
+    const who = !saveData.introSteps.manager ? 'the Manager in the office' : !saveData.introSteps.teammate ? 'Deano at the training pitch' : 'Sheila in the Fan Zone';
+    openDialogue('agent', 'The Agent', [`Hold on, you can't move the day on yet. Go and speak to ${who} first.`, "Once you've met the Manager, Deano and Sheila I'll show you how to skip ahead."]);
+    return;
+  }
   const dayType = getDayType(saveData.dayIndex);
   if (dayType === 'match' && !saveData.matchPlayedThisWeek) pendingConfirm = 'skipMatch';
   else if (dayType === 'training' && !trainedToday()) pendingConfirm = 'skipTraining';
