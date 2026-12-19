@@ -168,6 +168,7 @@ function statScale(stat, perPoint = 0.012) {
 const PERKS = {
   coachTip: { name: "Gaffer's Tip", event: 'header', rel: 'manager', need: 6, desc: 'Widens your header timing window once per match.' },
   oneTwo:   { name: 'One-Two',      event: 'pass',   rel: 'teammates', need: 6, desc: 'Your teammate makes the run: the attacking pass is guaranteed once per match.' },
+  setPlan:  { name: 'Dead Ball Plan', event: 'freekick', rel: 'manager', need: 12, desc: 'Wider power and curve zones on your free kick once per match.' },
   crowdRoar:{ name: 'Crowd Roar',   event: 'finish', rel: 'fans', need: 6, desc: 'The crowd lifts you: bigger scoring zones on one finish per match.' }
 };
 function checkPerkUnlocks() {
@@ -498,7 +499,7 @@ function loadSprite(name, src) {
   return img;
 }
 
-const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND'];
+const SCENES = ['TITLE', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS'];
 let currentScene = 'TITLE';
 let buttons = [];
 
@@ -3236,6 +3237,19 @@ function renderFreeKick() {
     }
 
     drawButton(canvas.width / 2 - 80, barY + 44, 160, 46, actionLabel, () => {}, '#3d5c3d', 13);
+
+    // match perk: Dead Ball Plan, once per match
+    if (fkReturnScene === 'MATCH' && matchState && (saveData.perks || []).includes('setPlan')) {
+      if (t.perkOn) {
+        ctx.fillStyle = '#ffd23f'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center';
+        ctx.fillText('Perk active: Dead Ball Plan', canvas.width / 2, barY + 118);
+      } else if (!matchState.perksUsed.setPlan) {
+        drawButton(canvas.width / 2 - 115, barY + 100, 230, 40, 'PERK: Dead Ball Plan', () => {
+          matchState.perksUsed.setPlan = true; t.perkOn = true;
+          FK_POWER_GOOD_LO -= 3; FK_POWER_GOOD_HI += 3; FK_CURVE_GOOD_HALF = Math.round(FK_CURVE_GOOD_HALF * 1.6);
+        }, '#6b4f1d', 14);
+      }
+    }
   }
 
   // result banner
@@ -3298,6 +3312,39 @@ function drawMatchPitch(variant, top, height, boxTop) {
 
 const SPORTING_STAT_LABELS = { pace: 'Pace', stamina: 'Stamina', passing: 'Passing', vision: 'Vision', heading: 'Heading', shooting: 'Shooting', setPieces: 'Set Pieces', strength: 'Strength' };
 
+function renderPerks() {
+  ctx.fillStyle = '#16222f';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#ffd766';
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText('Perks', canvas.width / 2, 92);
+  ctx.fillStyle = '#c8c8d8';
+  ctx.font = '13px monospace';
+  wrapAndDrawCentered('Earned by building relationships around the club. Each can be used once per match.', canvas.width / 2, 114, 320, 16);
+  const REL_LABEL = { teammates: 'Teammates', manager: 'Manager', fans: 'Fans' };
+  const EVT = { header: 'headers', pass: 'passes', finish: 'finishes', freekick: 'free kicks' };
+  let y = 160;
+  for (const id in PERKS) {
+    const p = PERKS[id];
+    const owned = (saveData.perks || []).includes(id);
+    ctx.fillStyle = owned ? '#2a3d2a' : '#232a36';
+    ctx.fillRect(12, y, 336, 66);
+    ctx.strokeStyle = owned ? '#8ae08a' : '#555a66';
+    ctx.strokeRect(12, y, 336, 66);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = owned ? '#ffd766' : '#8a8f9c';
+    ctx.font = 'bold 14px monospace';
+    ctx.fillText(p.name + '  (' + EVT[p.event] + ')', 22, y + 20);
+    ctx.fillStyle = owned ? '#fff' : '#8a8f9c';
+    ctx.font = '12px monospace';
+    if (owned) wrapAndDraw(p.desc, 22, y + 38, 318, 14);
+    else ctx.fillText(`Locked: ${REL_LABEL[p.rel]} ${saveData.relationshipStats[p.rel]}/${p.need}`, 22, y + 42);
+    y += 76;
+  }
+  drawButton(canvas.width / 2 - 90, y + 6, 180, 36, 'Back to Stats', () => goToScene('STATS'), '#3d3d5c', 15);
+}
+
 function renderStats() {
   ctx.fillStyle = '#14231a';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -3359,7 +3406,8 @@ function renderStats() {
     y += 30;
   }
 
-  drawButton(canvas.width / 2 - 90, y + 14, 180, 32, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c');
+  drawButton(20, y + 14, 150, 34, 'Perks', () => goToScene('PERKS'), '#6b4f1d', 15);
+  drawButton(190, y + 14, 150, 34, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
 }
 
 const BUZZ_SCOUT_THRESHOLD = 50; // suggested first-rung threshold — see chat for the reasoning
@@ -3961,6 +4009,7 @@ function render() {
     case 'CAREER': renderCareerStats(); break;
     case 'LEAGUE': renderLeague(); break;
     case 'SEASONEND': renderSeasonEnd(); break;
+    case 'PERKS': renderPerks(); break;
   }
   if (saveData && saveData.seasonEnd && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('SEASONEND');
 
