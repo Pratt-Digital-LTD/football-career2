@@ -1,6 +1,6 @@
 /* Cache the game so it opens instantly and works with no signal.
    Bump CACHE whenever you redeploy or people will keep the old build. */
-var CACHE = 'football-v22';
+var CACHE = 'football-v23';
 var FILES = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', function(e){

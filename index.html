@@ -517,7 +517,7 @@ function nextDay() {
   if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; payLines = weeklyEconomy(); }
   saveData.hoursUsedToday = 0;
   // sleeping restores some stamina; a higher Stamina stat recovers faster
-  saveData.stamina = Math.min(100, saveData.stamina + Math.round((12 + effStat('stamina') * 0.2) * restMult()));
+  saveData.stamina = Math.min(100, saveData.stamina + Math.round((12 + effStat('stamina') * 0.2) * (1 + (restMult() - 1) * 2)));
   saveGame();
   goToScene('HUB');
   if (payLines && !dialogue) openDialogue('agent', 'The Agent', payLines.concat(sponsorOffers().length && saveData.sponsors.length < sponsorSlots() ? ['A sponsor wants to talk to you. Check Money in the Menu.'] : []));
@@ -2925,7 +2925,6 @@ function buildMatchBeats() {
   const opponentDiff = opponentDifficultyForMatch();
   const allTypes = ['header', 'freekick', 'finish', 'pass', 'tackle', 'intercept'];
   const events = allTypes.filter(type => Math.random() * 100 < eventChance(type, opponentDiff));
-  const missingTypes = allTypes.filter(t => !events.includes(t));
   // every match gets at least 3 chances, and a decent shot at a 4th or 5th (repeats allowed)
   const byChance = allTypes.slice().sort((a, b) => eventChance(b, opponentDiff) - eventChance(a, opponentDiff));
   for (const t of byChance) if (events.length < 3 && !events.includes(t)) events.push(t);
@@ -2934,6 +2933,8 @@ function buildMatchBeats() {
   const avgEdge = allTypes.reduce((a, t) => a + effStat(EVENT_STAT_MAP[t]) - leagueBaseline(), 0) / allTypes.length;
   const extraP = Math.max(0.3, Math.min(0.75, 0.4 + avgEdge * 0.012));
   while (events.length < 8 && Math.random() < extraP) events.push(allTypes[Math.floor(Math.random() * allTypes.length)]);
+  // only types that really didn't come up, weakest stat first (that's the one worth training)
+  const missingTypes = allTypes.filter(t => !events.includes(t)).sort((a, b) => effStat(EVENT_STAT_MAP[a]) - effStat(EVENT_STAT_MAP[b]));
   for (let i = events.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     [events[i], events[j]] = [events[j], events[i]];
