@@ -129,7 +129,7 @@ function defaultSave() {
     relationshipStats: {
       teammates: 0, manager: 0, fans: 0, kit: 0
     },
-    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null, morale: 60, formLog: [], dayStart: null, contract: null, contractNeg: null,
+    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null, morale: 60, formLog: [], dayStart: null, contract: null, contractNeg: null, kit: { boots: 0, dur: 100, guards: 0 }, injury: null,
     perks: [],
     money: 100, sponsors: [], sponsorStrikes: {}, sponsorCooldown: {}, homeTier: 0, carTier: 0, moneyLog: [],
     buzz: 0,
@@ -218,8 +218,8 @@ function shortMoney(n) { n = Math.round(n); return n >= 1e6 ? '\u00a3' + (n / 1e
 function effStat(stat) {
   let v = (saveData.sportingStats && saveData.sportingStats[stat]) || 0;
   for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp && sp.boost[stat]) v += sp.boost[stat]; }
-  v += gearBoost(stat);
-  return Math.min(100, Math.round(v * moraleMult()));
+  v += gearBoost(stat) + bootsBoost(stat);
+  return Math.min(100, Math.round(v * moraleMult() * injuryMult()));
 }
 function sponsorOffers() {
   return SPONSORS.filter(sp => saveData.buzz >= sp.minBuzz && !(saveData.sponsors || []).includes(sp.id) && (saveData.sponsorCooldown[sp.id] || 0) <= saveData.week + saveData.season * 100);
@@ -583,6 +583,8 @@ function nextDay() {
   if (saveData.dayIndex === 0) { saveData.week += 1; weeklyTaskRefresh(); saveData.matchPlayedThisWeek = false; payLines = weeklyEconomy(); }
   saveData.hoursUsedToday = 0;
   updateMissing();
+  let healed = false;
+  if (isInjured()) { saveData.injury.days--; if (saveData.injury.days <= 0) { saveData.injury = null; healed = true; } }
   // sleeping restores some stamina; a higher Stamina stat recovers faster
   saveData.stamina = Math.min(100, saveData.stamina + Math.round((12 + effStat('stamina') * 0.2) * (1 + (restMult() - 1) * 2)));
   // morale drifts: good sleep helps, exhaustion and an empty purse hurt, and it settles back from extremes
@@ -592,6 +594,7 @@ function nextDay() {
   saveGame();
   goToScene('HUB');
   if (payLines && !dialogue) openDialogue('agent', 'The Agent', payLines.concat(sponsorOffers().length && saveData.sponsors.length < sponsorSlots() ? ['A sponsor wants to talk to you. Check Money in the Menu.'] : []));
+  else if (healed && !dialogue) openDialogue('agent', 'The Agent', ['The physio has cleared you. Back to full fitness.']);
 }
 
 
@@ -1128,7 +1131,7 @@ function hasTimeFor(hours) {
   if (ok && !pendingConfirm) {
     // warn once a day if this would squeeze out the drill or the match
     const t = getDayType(saveData.dayIndex);
-    const reserve = t === 'training' && !trainedToday() ? 2 : t === 'match' && !saveData.matchPlayedThisWeek ? 3 : 0;
+    const reserve = t === 'training' && !trainedToday() && !isInjured() ? 2 : t === 'match' && !saveData.matchPlayedThisWeek ? 3 : 0;
     if (reserve && dayHours() - (saveData.hoursUsedToday + hours) < reserve && saveData.reserveAck !== dayStamp()) {
       pendingConfirm = 'reserve'; reserveKind = t;
     }
@@ -3168,6 +3171,14 @@ const DRILL_TUTORIAL_LINES = [
 ];
 
 function renderDrillSelect() {
+  if (isInjured()) {
+    ctx.fillStyle = '#233'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.textAlign = 'center'; ctx.fillStyle = '#ff7a7a'; ctx.font = 'bold 18px monospace'; ctx.fillText('You are injured', canvas.width / 2, 130);
+    ctx.fillStyle = '#fff'; ctx.font = '14px monospace';
+    wrapAndDrawCentered(`${saveData.injury.name.replace(/^a /, '').replace(/^./, c => c.toUpperCase())}. ${saveData.injury.days} more day${saveData.injury.days > 1 ? 's' : ''} before you can train. Rest up, and skipping training while hurt costs you nothing.`, canvas.width / 2, 170, 300, 18);
+    drawButton(canvas.width / 2 - 90, 300, 180, 36, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
+    return;
+  }
   if (saveData.stamina < 50 && saveData.staminaWarnStamp !== dayStamp() && !dialogue && trainingState === null) {
     saveData.staminaWarnStamp = dayStamp(); saveGame();
     openDialogue('agent', 'The Agent', [`Stamina's at ${saveData.stamina}/100. Careful, each drill costs 35.`, "Don't wear yourself out. You'll need energy for the match and for the people around the club. A rest on a hub day tops you right back up."]);
@@ -3823,6 +3834,8 @@ function matchAdvanceBeat() {
     saveData.formLog = (saveData.formLog || []).concat(m.rating).slice(-5);
     m.moraleGain = (m.homeScore > m.awayScore ? 8 : m.homeScore === m.awayScore ? 2 : -6) + Math.round((m.rating - 6) * 1.5);
     addMorale(m.moraleGain);
+    wearBoots(15);
+    m.injury = rollInjury(m);
     processLeagueGameweek(m.homeScore, m.awayScore);
     saveData.matchPlayedThisWeek = true;
     advanceTime(3);
@@ -4564,6 +4577,91 @@ function drawContractTab(y) {
   ctx.textAlign = 'left'; ctx.fillStyle = '#8a9bb0'; ctx.font = '12px monospace';
   wrapAndDraw('Contracts are renegotiated when they run out at season end. Good form, Buzz and a happy Manager raise what clubs offer.', 22, y + 176, 316, 13);
 }
+// ---- Kit and injuries: boots wear out, shin guards cut injury risk, knocks keep you out of training ----
+const BOOTS = [
+  { name: 'Worn boots',  price: 0,    boost: {},                                  blurb: 'Held together with tape.' },
+  { name: 'Sport boots', price: 90,   boost: { pace: 2 },                         blurb: 'Comfortable, better fit: +2 Pace.' },
+  { name: 'Pro boots',   price: 600,  boost: { pace: 3, shooting: 2 },            blurb: 'Match quality: +3 Pace, +2 Shooting.' },
+  { name: 'Elite boots', price: 4000, boost: { pace: 4, shooting: 3, vision: 2 }, blurb: 'The best: +4 Pace, +3 Shooting, +2 Vision.' }
+];
+const GUARDS = [
+  { name: 'No guards',          price: 0,   avoid: 0,   blurb: 'Brave, or daft.' },
+  { name: 'Quality shin guards', price: 150, avoid: 0.2, blurb: 'You avoid one in five injuries.' },
+  { name: 'Carbon shin guards',  price: 900, avoid: 0.4, blurb: 'You avoid two in five injuries.' }
+];
+const INJURIES = [
+  { name: 'a knock', days: 2, w: 55 },
+  { name: 'a hamstring strain', days: 4, w: 35 },
+  { name: 'a ligament sprain', days: 7, w: 10 }
+];
+function kitState() { if (!saveData.kit) saveData.kit = { boots: 0, dur: 100, guards: 0 }; return saveData.kit; }
+function bootsBoost(stat) { const k = kitState(); return k.dur > 0 && BOOTS[k.boots].boost[stat] ? BOOTS[k.boots].boost[stat] : 0; }
+function wearBoots(n) { const k = kitState(); if (k.boots > 0) k.dur = Math.max(0, k.dur - n); }
+function isInjured() { return !!(saveData.injury && saveData.injury.days > 0); }
+function injuryMult() { return isInjured() ? 0.8 : 1; }
+function injuryChance(subbedOff) {
+  const k = kitState();
+  const raw = 0.12 + (saveData.stamina < 30 ? 0.10 : 0) + (k.boots > 0 && k.dur < 25 ? 0.06 : 0) + (subbedOff ? 0.08 : 0);
+  return raw * (1 - GUARDS[k.guards].avoid);
+}
+function rollInjury(m) {
+  if (isInjured()) return null;
+  if (Math.random() >= injuryChance(m.subbedOff)) return null;
+  let r = Math.random() * 100, pick = INJURIES[0];
+  for (const i of INJURIES) { if (r < i.w) { pick = i; break; } r -= i.w; }
+  const days = Math.max(1, pick.days - (saveData.homeTier >= 3 ? 1 : 0));
+  saveData.injury = { name: pick.name, days };
+  addMorale(-4);
+  return saveData.injury;
+}
+function buyKit(kind, tier) {
+  const k = kitState(), list = kind === 'boots' ? BOOTS : GUARDS, it = list[tier];
+  if (saveData.money < it.price) return;
+  saveData.money -= it.price;
+  if (kind === 'boots') { k.boots = tier; k.dur = 100; } else k.guards = tier;
+  moneyNote(`Bought ${it.name} for ${fmtMoney(it.price)}.`);
+  saveGame();
+}
+function resoleBoots() {
+  const k = kitState(), cost = Math.round(BOOTS[k.boots].price * 0.4);
+  if (saveData.money < cost || k.dur >= 100) return;
+  saveData.money -= cost; k.dur = 100; moneyNote(`Boots resoled for ${fmtMoney(cost)}.`); saveGame();
+}
+function drawKitTab(y) {
+  const k = kitState();
+  ctx.textAlign = 'left'; ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace';
+  ctx.fillText('Boots wear out with matches and training.', 12, y + 6); y += 22;
+  const card = (title, line1, line2, owned) => {
+    ctx.fillStyle = owned ? '#2a3d2a' : '#232a36'; ctx.fillRect(12, y, 336, 64); ctx.strokeStyle = owned ? '#8ae08a' : '#555a66'; ctx.strokeRect(12, y, 336, 64);
+    ctx.textAlign = 'left'; ctx.fillStyle = owned ? '#ffd766' : '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText(title, 20, y + 17);
+    ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace'; ctx.fillText(line1, 20, y + 34); ctx.fillText(line2, 20, y + 51);
+  };
+  // current boots
+  const b = BOOTS[k.boots];
+  card(b.name + '  (yours)', b.blurb.slice(0, 44), k.boots ? `Wear: ${k.dur}%` + (k.dur <= 0 ? '  WORN OUT' : k.dur < 25 ? '  nearly gone' : '') : 'No wear, no boost.', true);
+  if (k.boots) {
+    const cost = Math.round(b.price * 0.4);
+    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(180, y + 44, 86, 6); ctx.fillStyle = k.dur > 50 ? '#3ea23e' : k.dur > 25 ? '#c9a227' : '#c23838'; ctx.fillRect(180, y + 44, Math.round(86 * k.dur / 100), 6);
+    if (k.dur < 100) drawButton(272, y + 36, 70, 24, 'Resole', resoleBoots, saveData.money >= cost ? '#2e4d2e' : '#4a3a3a', 12);
+  }
+  y += 70;
+  if (k.boots < BOOTS.length - 1) {
+    const nx = BOOTS[k.boots + 1];
+    card(nx.name, nx.blurb.slice(0, 44), `${fmtMoney(nx.price)}`, false);
+    if (saveData.money >= nx.price) drawButton(272, y + 6, 70, 26, 'Buy', () => buyKit('boots', k.boots + 1), '#2e4d2e', 13);
+    else { ctx.fillStyle = '#e0a060'; ctx.font = '11px monospace'; ctx.textAlign = 'right'; ctx.fillText('Need ' + fmtMoney(nx.price), 342, y + 20); ctx.textAlign = 'left'; }
+    y += 70;
+  }
+  const g = GUARDS[k.guards];
+  card(g.name + '  (yours)', g.blurb, k.guards ? `Injury chance each match cut by ${Math.round(g.avoid * 100)}%` : 'Injuries happen after matches.', true);
+  y += 70;
+  if (k.guards < GUARDS.length - 1) {
+    const nx = GUARDS[k.guards + 1];
+    card(nx.name, nx.blurb, `${fmtMoney(nx.price)}`, false);
+    if (saveData.money >= nx.price) drawButton(272, y + 6, 70, 26, 'Buy', () => buyKit('guards', k.guards + 1), '#2e4d2e', 13);
+    else { ctx.fillStyle = '#e0a060'; ctx.font = '11px monospace'; ctx.textAlign = 'right'; ctx.fillText('Need ' + fmtMoney(nx.price), 342, y + 20); ctx.textAlign = 'left'; }
+  }
+}
 function renderMoney() {
   ctx.fillStyle = '#16222f';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -4574,11 +4672,12 @@ function renderMoney() {
   const inc = weeklyIncome(), out = weeklyCosts();
   ctx.fillStyle = '#c8c8d8'; ctx.font = '13px monospace';
   ctx.fillText(`Weekly: in ${fmtMoney(inc)}  out ${fmtMoney(out)}  net ${fmtMoney(inc - out)}`, cx, 116);
-  const tabs = [['contract', 'Contract'], ['sponsors', 'Sponsors'], ['home', 'Home'], ['car', 'Car']];
-  tabs.forEach(([k, label], i) => drawButton(8 + i * 87, 128, 83, 34, label, () => { moneyTab = k; }, moneyTab === k ? '#6b4f1d' : '#3d3d5c', 14));
+  const tabs = [['contract', 'Contract'], ['sponsors', 'Sponsors'], ['kit', 'Kit'], ['home', 'Home'], ['car', 'Car']];
+  tabs.forEach(([k, label], i) => drawButton(6 + i * 70, 128, 66, 34, label, () => { moneyTab = k; }, moneyTab === k ? '#6b4f1d' : '#3d3d5c', 14));
   let y = 176;
   ctx.textAlign = 'left';
   if (moneyTab === 'contract') drawContractTab(y);
+  else if (moneyTab === 'kit') drawKitTab(y);
   else if (moneyTab === 'sponsors') {
     ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace';
     ctx.fillText(`Deals ${saveData.sponsors.length}/${sponsorSlots()}. Play badly and they walk.`, 12, y + 6);
@@ -4977,6 +5076,12 @@ function renderMatch() {
       ctx.fillText(`Rating ${m.rating.toFixed(1)}  \u2022  Morale ${m.moraleGain >= 0 ? '+' : ''}${m.moraleGain}  \u2022  Form ${formValue()}`, canvas.width / 2, y);
       y += 18;
     }
+    if (m.injury) {
+      y += 4;
+      ctx.fillStyle = '#ff7a7a'; ctx.font = 'bold 13px monospace';
+      ctx.fillText(`Injury! ${m.injury.name}, out ${m.injury.days} day${m.injury.days > 1 ? 's' : ''}`, canvas.width / 2, y);
+      y += 18;
+    }
     if (typeof m.buzzGain === 'number') {
       y += 8;
       ctx.fillStyle = '#ffd23f';
@@ -5285,7 +5390,8 @@ function renderStatusBar() {
   ctx.font = 'bold 13px monospace';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  ctx.fillText(`Wk ${saveData.week} ${dayName.slice(0, 3)} \u2022 ${typeLabel} \u2022 ${saveData.hoursUsedToday}/${dayHours()}h`, 6, 16);
+  if (isInjured()) { ctx.fillStyle = '#ff7a7a'; ctx.fillText(`Wk ${saveData.week} ${dayName.slice(0, 3)} \u2022 INJURED ${saveData.injury.days}d \u2022 ${saveData.hoursUsedToday}/${dayHours()}h`, 6, 16); }
+  else ctx.fillText(`Wk ${saveData.week} ${dayName.slice(0, 3)} \u2022 ${typeLabel} \u2022 ${saveData.hoursUsedToday}/${dayHours()}h`, 6, 16);
 
   const dayDone = saveData.hoursUsedToday >= dayHours();
   drawButton(canvas.width - 96, 3, 90, 26, dayDone ? 'Next Day \u25B6' : 'Skip Day \u25B6', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 13);
@@ -5300,7 +5406,7 @@ function renderStatusBar() {
 
 let pendingConfirm = null;
 function dayStamp() { return saveData.week * 7 + saveData.dayIndex; }
-function markTrained() { if (!trainedToday()) advanceTime(2); saveData.trainedStamp = dayStamp(); saveGame(); }
+function markTrained() { if (!trainedToday()) { advanceTime(2); wearBoots(5); } saveData.trainedStamp = dayStamp(); saveGame(); }
 function trainedToday() { return saveData.trainedStamp === dayStamp(); }
 function requestNextDay() {
   if (introStage() !== 'done') {
@@ -5310,7 +5416,7 @@ function requestNextDay() {
   }
   const dayType = getDayType(saveData.dayIndex);
   if (dayType === 'match' && !saveData.matchPlayedThisWeek) pendingConfirm = 'skipMatch';
-  else if (dayType === 'training' && !trainedToday()) pendingConfirm = 'skipTraining';
+  else if (dayType === 'training' && !trainedToday() && !isInjured()) pendingConfirm = 'skipTraining';
   else if (dayType === 'hub' && saveData.hoursUsedToday < dayHours()) pendingConfirm = 'skipDay';
   else nextDay();
 }
