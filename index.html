@@ -4579,15 +4579,16 @@ function drawContractTab(y) {
 }
 // ---- Kit and injuries: boots wear out, shin guards cut injury risk, knocks keep you out of training ----
 const BOOTS = [
-  { name: 'Worn boots',  price: 0,    boost: {},                                  blurb: 'Held together with tape.' },
-  { name: 'Sport boots', price: 90,   boost: { pace: 2 },                         blurb: 'Comfortable, better fit: +2 Pace.' },
-  { name: 'Pro boots',   price: 600,  boost: { pace: 3, shooting: 2 },            blurb: 'Match quality: +3 Pace, +2 Shooting.' },
-  { name: 'Elite boots', price: 4000, boost: { pace: 4, shooting: 3, vision: 2 }, blurb: 'The best: +4 Pace, +3 Shooting, +2 Vision.' }
+  { name: 'Worn boots',  price: 0,    boost: {},                                  blurb: 'Taped together.' },
+  { name: 'Sport boots', price: 90,   boost: { pace: 2 },                         blurb: 'Better fit: +2 Pace.' },
+  { name: 'Pro boots',   price: 600,  boost: { pace: 3, shooting: 2 },            blurb: 'Pro: +3 Pace, +2 Shooting.' },
+  { name: 'Elite boots', price: 4000, boost: { pace: 4, shooting: 3, vision: 2 }, blurb: 'Elite: +4 Pace +3 Shot +2 Vision' }
 ];
 const GUARDS = [
-  { name: 'No guards',          price: 0,   avoid: 0,   blurb: 'Brave, or daft.' },
-  { name: 'Quality shin guards', price: 150, avoid: 0.2, blurb: 'You avoid one in five injuries.' },
-  { name: 'Carbon shin guards',  price: 900, avoid: 0.4, blurb: 'You avoid two in five injuries.' }
+  { name: 'No guards',            price: 0,    avoid: 0,    blurb: 'Brave, or daft.' },
+  { name: 'Basic shin pads',      price: 60,   avoid: 0.1,  blurb: 'Foam pads: 1 in 10 injuries.' },
+  { name: 'Quality shin guards',  price: 250,  avoid: 0.25, blurb: 'Avoid one in four injuries.' },
+  { name: 'Carbon shin guards',   price: 1200, avoid: 0.4,  blurb: 'Avoid two in five injuries.' }
 ];
 const INJURIES = [
   { name: 'a knock', days: 2, w: 55 },
@@ -4648,40 +4649,40 @@ function resoleBoots() {
   if (saveData.money < cost || k.dur >= 100) return;
   saveData.money -= cost; k.dur = 100; moneyNote(`Boots resoled for ${fmtMoney(cost)}.`); saveGame();
 }
+let kitSub = 'boots';
 function drawKitTab(y) {
   const k = kitState();
-  ctx.textAlign = 'left'; ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace';
-  ctx.fillText('Boots wear out. Fitness cuts injury risk.', 12, y + 6); y += 22;
-  const card = (title, line1, line2, owned) => {
-    ctx.fillStyle = owned ? '#2a3d2a' : '#232a36'; ctx.fillRect(12, y, 336, 64); ctx.strokeStyle = owned ? '#8ae08a' : '#555a66'; ctx.strokeRect(12, y, 336, 64);
-    ctx.textAlign = 'left'; ctx.fillStyle = owned ? '#ffd766' : '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText(title, 20, y + 17);
-    ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace'; ctx.fillText(line1, 20, y + 34); ctx.fillText(line2, 20, y + 51);
-  };
-  // current boots
-  const b = BOOTS[k.boots];
-  card(b.name + '  (yours)', b.blurb.slice(0, 44), k.boots ? `Wear: ${k.dur}%` + (k.dur <= 0 ? '  WORN OUT' : k.dur < 25 ? '  nearly gone' : '') : 'No wear, no boost.', true);
-  if (k.boots) {
-    const cost = Math.round(b.price * 0.4);
-    ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(180, y + 44, 86, 6); ctx.fillStyle = k.dur > 50 ? '#3ea23e' : k.dur > 25 ? '#c9a227' : '#c23838'; ctx.fillRect(180, y + 44, Math.round(86 * k.dur / 100), 6);
-    if (k.dur < 100) drawButton(272, y + 36, 70, 24, 'Resole', resoleBoots, saveData.money >= cost ? '#2e4d2e' : '#4a3a3a', 12);
-  }
-  y += 70;
-  if (k.boots < BOOTS.length - 1) {
-    const nx = BOOTS[k.boots + 1];
-    card(nx.name, nx.blurb.slice(0, 44), `${fmtMoney(nx.price)}`, false);
-    if (saveData.money >= nx.price) drawButton(272, y + 6, 70, 26, 'Buy', () => buyKit('boots', k.boots + 1), '#2e4d2e', 13);
-    else { ctx.fillStyle = '#e0a060'; ctx.font = '11px monospace'; ctx.textAlign = 'right'; ctx.fillText('Need ' + fmtMoney(nx.price), 342, y + 20); ctx.textAlign = 'left'; }
-    y += 70;
-  }
-  const g = GUARDS[k.guards];
-  card(g.name + '  (yours)', g.blurb, k.guards ? `Injury chance each match cut by ${Math.round(g.avoid * 100)}%` : 'Injuries happen after matches.', true);
-  y += 70;
-  if (k.guards < GUARDS.length - 1) {
-    const nx = GUARDS[k.guards + 1];
-    card(nx.name, nx.blurb, `${fmtMoney(nx.price)}`, false);
-    if (saveData.money >= nx.price) drawButton(272, y + 6, 70, 26, 'Buy', () => buyKit('guards', k.guards + 1), '#2e4d2e', 13);
-    else { ctx.fillStyle = '#e0a060'; ctx.font = '11px monospace'; ctx.textAlign = 'right'; ctx.fillText('Need ' + fmtMoney(nx.price), 342, y + 20); ctx.textAlign = 'left'; }
-  }
+  drawButton(12, y - 4, 164, 28, 'Boots', () => { kitSub = 'boots'; }, kitSub === 'boots' ? '#6b4f1d' : '#3d3d5c', 13);
+  drawButton(184, y - 4, 164, 28, 'Shin guards', () => { kitSub = 'guards'; }, kitSub === 'guards' ? '#6b4f1d' : '#3d3d5c', 13);
+  y += 34;
+  const list = kitSub === 'boots' ? BOOTS : GUARDS, cur = kitSub === 'boots' ? k.boots : k.guards;
+  list.forEach((it, i) => {
+    const equipped = i === cur, below = i < cur;
+    ctx.fillStyle = equipped ? '#2a3d2a' : '#232a36'; ctx.fillRect(12, y, 336, 62);
+    ctx.strokeStyle = equipped ? '#8ae08a' : '#555a66'; ctx.strokeRect(12, y, 336, 62);
+    ctx.textAlign = 'left';
+    ctx.fillStyle = equipped ? '#ffd766' : below ? '#8a8f9c' : '#fff'; ctx.font = 'bold 14px monospace';
+    ctx.fillText(it.name + (equipped ? '  (worn)' : ''), 20, y + 17);
+    ctx.fillStyle = below ? '#7a7f8c' : '#c8c8d8'; ctx.font = '12px monospace';
+    ctx.fillText(it.blurb, 20, y + 35);
+    if (kitSub === 'boots' && equipped && i > 0) {
+      ctx.fillText(`Wear ${k.dur}%` + (k.dur <= 0 ? '  WORN OUT' : k.dur < 25 ? '  nearly gone' : ''), 20, y + 52);
+      ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(150, y + 47, 100, 6); ctx.fillStyle = k.dur > 50 ? '#3ea23e' : k.dur > 25 ? '#c9a227' : '#c23838'; ctx.fillRect(150, y + 47, Math.round(100 * k.dur / 100), 6);
+      const cost = Math.round(it.price * 0.4);
+      if (k.dur < 100) drawButton(272, y + 34, 70, 24, 'Resole', resoleBoots, saveData.money >= cost ? '#2e4d2e' : '#4a3a3a', 12);
+    } else if (equipped) {
+      ctx.fillText(i ? (kitSub === 'guards' ? `Injury chance cut by ${Math.round(it.avoid * 100)}%` : 'In use') : (kitSub === 'boots' ? 'No wear, no boost.' : 'Injuries happen after matches.'), 20, y + 52);
+    } else if (below) {
+      ctx.fillText('Replaced', 20, y + 52);
+    } else {
+      ctx.fillStyle = '#ffd766'; ctx.fillText(fmtMoney(it.price), 20, y + 52);
+      if (saveData.money >= it.price) drawButton(272, y + 34, 70, 24, 'Buy', () => buyKit(kitSub, i), '#2e4d2e', 13);
+      else { ctx.fillStyle = '#e0a060'; ctx.font = '12px monospace'; ctx.textAlign = 'right'; ctx.fillText('Need ' + fmtMoney(it.price - saveData.money) + ' more', 342, y + 52); ctx.textAlign = 'left'; }
+    }
+    y += 68;
+  });
+  ctx.textAlign = 'left'; ctx.fillStyle = '#8a9bb0'; ctx.font = '12px monospace';
+  ctx.fillText(kitSub === 'boots' ? 'Boots wear out with matches and training.' : 'Fitness cuts injury risk too.', 12, y + 6);
 }
 function renderMoney() {
   ctx.fillStyle = '#16222f';
