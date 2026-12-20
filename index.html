@@ -1131,7 +1131,7 @@ function hasTimeFor(hours) {
   if (ok && !pendingConfirm) {
     // warn once a day if this would squeeze out the drill or the match
     const t = getDayType(saveData.dayIndex);
-    const reserve = t === 'training' && !trainedToday() && !isInjured() ? 2 : t === 'match' && !saveData.matchPlayedThisWeek ? 3 : 0;
+    const reserve = t === 'training' && !trainedToday() && !isInjured() ? 2 : t === 'match' && !saveData.matchPlayedThisWeek && !isInjured() ? 3 : 0;
     if (reserve && dayHours() - (saveData.hoursUsedToday + hours) < reserve && saveData.reserveAck !== dayStamp()) {
       pendingConfirm = 'reserve'; reserveKind = t;
     }
@@ -2258,7 +2258,7 @@ function renderMenuPanel() {
         if (dayType !== 'match') {
           openDialogue('agent', 'The Agent', ["Matches only happen on Saturdays — not today.", "Use Skip Day to move through the week until you reach one."]);
         } else {
-          goToScene('MATCH');
+          enterMatch();
         }
       } }
   ];
@@ -3847,8 +3847,8 @@ function matchCurrentBeat() {
   return matchState.beats[Math.min(matchState.beatIndex, matchState.beats.length - 1)];
 }
 
-function matchLogEvent(type, success) {
-  matchState.eventLog.push({ type, success });
+function matchLogEvent(type, success, bad) {
+  matchState.eventLog.push({ type, success, bad: !success && !!bad });
   if (success && (type === 'finish' || type === 'freekick')) { matchState.homeScore++; recordGoal(); }
   // performance-based relationship nudges — small, matches the "play well/badly" idea directly
   const track = (type === 'pass' || type === 'intercept') ? 'teammates' : (type === 'header' || type === 'tackle') ? 'manager' : null;
@@ -3905,7 +3905,7 @@ function matchUpdateHeader(dt) {
       s.travelStart = { x: matchHeaderFallX(s), y: s.y };
       s.text = s.isChance ? HEADER_GOAL_MISS_TEXTS[Math.floor(Math.random() * HEADER_GOAL_MISS_TEXTS.length)]
                            : HEADER_MISS_TEXTS[Math.floor(Math.random() * HEADER_MISS_TEXTS.length)];
-      matchLogEvent('header', false);
+      matchLogEvent('header', false, true);
     }
   } else if (s.travelT < 1) {
     s.travelT = Math.min(1, s.travelT + dt / 0.5);
@@ -3925,7 +3925,7 @@ function matchHeadTap() {
     s.text = s.success ? HEADER_WIN_TEXTS[Math.floor(Math.random() * HEADER_WIN_TEXTS.length)]
                         : HEADER_MISS_TEXTS[Math.floor(Math.random() * HEADER_MISS_TEXTS.length)];
   }
-  matchLogEvent('header', s.success);
+  matchLogEvent('header', s.success, s.y < s.sweetLo - 50 || s.y > s.sweetHi + 50);
 }
 // where the ball should actually be drawn this frame — still falling, or
 // travelling toward wherever it ended up (teammate/opposition/goal)
@@ -3984,7 +3984,7 @@ function matchDefendTap() {
     s.text += ' They score!';
     matchState.awayScore++;
   }
-  matchLogEvent(s.kind, s.success);
+  matchLogEvent(s.kind, s.success, Math.min(Math.abs(s.meterT - s.zoneLo), Math.abs(s.meterT - s.zoneHi)) > 0.22);
 }
 
 function matchStartFinish() {
@@ -4013,7 +4013,7 @@ function matchFinishTap() {
   const t = s.meterT;
   // only the two green bands score — the middle is the keeper, the extremes are wide of the post
   s.success = (t > s.zoneLo && t < s.zoneHi) || (t > s.zoneLo2 && t < s.zoneHi2);
-  matchLogEvent('finish', s.success);
+  matchLogEvent('finish', s.success, Math.min(Math.abs(t - s.zoneLo), Math.abs(t - s.zoneHi), Math.abs(t - s.zoneLo2), Math.abs(t - s.zoneHi2)) > 0.22);
 }
 
 // ---- Pass to pick (inline) ----
@@ -4591,28 +4591,49 @@ const GUARDS = [
 ];
 const INJURIES = [
   { name: 'a knock', days: 2, w: 55 },
-  { name: 'a hamstring strain', days: 4, w: 35 },
-  { name: 'a ligament sprain', days: 7, w: 10 }
+  { name: 'a hamstring strain', days: 9, w: 35 },
+  { name: 'a ligament sprain', days: 16, w: 10 }
 ];
 function kitState() { if (!saveData.kit) saveData.kit = { boots: 0, dur: 100, guards: 0 }; return saveData.kit; }
 function bootsBoost(stat) { const k = kitState(); return k.dur > 0 && BOOTS[k.boots].boost[stat] ? BOOTS[k.boots].boost[stat] : 0; }
 function wearBoots(n) { const k = kitState(); if (k.boots > 0) k.dur = Math.max(0, k.dur - n); }
 function isInjured() { return !!(saveData.injury && saveData.injury.days > 0); }
 function injuryMult() { return isInjured() ? 0.8 : 1; }
-function injuryChance(subbedOff) {
+// raw strength and stamina (before boosts and morale) are your "fitness": it cuts injury risk and speeds recovery
+function fitnessLevel() { const st = saveData.sportingStats || {}; return ((st.strength || 0) + (st.stamina || 0)) / 2; }
+function badMisses(m) { return m && m.eventLog ? m.eventLog.filter(e => e.bad).length : 0; }
+function injuryChance(m) {
   const k = kitState();
-  const raw = 0.12 + (saveData.stamina < 30 ? 0.10 : 0) + (k.boots > 0 && k.dur < 25 ? 0.06 : 0) + (subbedOff ? 0.08 : 0);
-  return raw * (1 - GUARDS[k.guards].avoid);
+  const raw = 0.12 + (saveData.stamina < 30 ? 0.10 : 0) + (k.boots > 0 && k.dur < 25 ? 0.06 : 0) + (m && m.subbedOff ? 0.08 : 0) + Math.min(0.25, badMisses(m) * 0.06);
+  return raw * (1 - Math.min(0.35, fitnessLevel() * 0.005)) * (1 - GUARDS[k.guards].avoid);
 }
 function rollInjury(m) {
   if (isInjured()) return null;
-  if (Math.random() >= injuryChance(m.subbedOff)) return null;
+  if (Math.random() >= injuryChance(m)) return null;
   let r = Math.random() * 100, pick = INJURIES[0];
   for (const i of INJURIES) { if (r < i.w) { pick = i; break; } r -= i.w; }
-  const days = Math.max(1, pick.days - (saveData.homeTier >= 3 ? 1 : 0));
-  saveData.injury = { name: pick.name, days };
+  let days = Math.round(pick.days * (1 - Math.min(0.3, fitnessLevel() * 0.004)));
+  if (saveData.homeTier >= 3) days -= pick.days > 3 ? 1 : 0;
+  days = Math.max(1, days);
+  saveData.injury = { name: pick.name, days, cause: badMisses(m) > 0 ? 'Mistimed challenges raised the risk.' : '' };
   addMorale(-4);
   return saveData.injury;
+}
+// an injured player cannot play: the lads get on without you
+function missMatch(showDialogue) {
+  const fx = currentFixture(), opp = fx ? fx.opponent : 'the opposition';
+  const R = [[0, 0], [1, 1], [1, 0], [0, 1], [0, 2], [2, 1], [1, 2]];
+  const r = R[Math.floor(Math.random() * R.length)];
+  processLeagueGameweek(r[0], r[1]);
+  saveData.matchPlayedThisWeek = true;
+  addMorale(-3);
+  advanceTime(3);
+  saveGame();
+  if (showDialogue && !dialogue) openDialogue('agent', 'The Agent', [`You're out injured, so you sit this one out. The lads ${r[0] > r[1] ? 'won' : r[0] === r[1] ? 'drew' : 'lost'} ${r[0]}-${r[1]} against ${opp} without you.`, `${saveData.injury ? saveData.injury.days + ' more days' : 'Not long'} until you're fit. Strength and Stamina training speed recovery.`]);
+}
+function enterMatch() {
+  if (isInjured() && getDayType(saveData.dayIndex) === 'match' && !saveData.matchPlayedThisWeek) { missMatch(true); return; }
+  goToScene('MATCH');
 }
 function buyKit(kind, tier) {
   const k = kitState(), list = kind === 'boots' ? BOOTS : GUARDS, it = list[tier];
@@ -4630,7 +4651,7 @@ function resoleBoots() {
 function drawKitTab(y) {
   const k = kitState();
   ctx.textAlign = 'left'; ctx.fillStyle = '#c8c8d8'; ctx.font = '12px monospace';
-  ctx.fillText('Boots wear out with matches and training.', 12, y + 6); y += 22;
+  ctx.fillText('Boots wear out. Fitness cuts injury risk.', 12, y + 6); y += 22;
   const card = (title, line1, line2, owned) => {
     ctx.fillStyle = owned ? '#2a3d2a' : '#232a36'; ctx.fillRect(12, y, 336, 64); ctx.strokeStyle = owned ? '#8ae08a' : '#555a66'; ctx.strokeRect(12, y, 336, 64);
     ctx.textAlign = 'left'; ctx.fillStyle = owned ? '#ffd766' : '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText(title, 20, y + 17);
@@ -5080,7 +5101,11 @@ function renderMatch() {
       y += 4;
       ctx.fillStyle = '#ff7a7a'; ctx.font = 'bold 13px monospace';
       ctx.fillText(`Injury! ${m.injury.name}, out ${m.injury.days} day${m.injury.days > 1 ? 's' : ''}`, canvas.width / 2, y);
-      y += 18;
+      y += 16;
+      ctx.fillStyle = '#e0a0a0'; ctx.font = '12px monospace';
+      ctx.fillText(m.injury.days > 7 ? 'You will miss the next game.' : 'You should be back for the next game.', canvas.width / 2, y); y += 14;
+      if (m.injury.cause) { ctx.fillText(m.injury.cause, canvas.width / 2, y); y += 14; }
+      y += 4;
     }
     if (typeof m.buzzGain === 'number') {
       y += 8;
@@ -5415,6 +5440,7 @@ function requestNextDay() {
     return;
   }
   const dayType = getDayType(saveData.dayIndex);
+  if (dayType === 'match' && !saveData.matchPlayedThisWeek && isInjured()) { missMatch(false); nextDay(); return; }
   if (dayType === 'match' && !saveData.matchPlayedThisWeek) pendingConfirm = 'skipMatch';
   else if (dayType === 'training' && !trainedToday() && !isInjured()) pendingConfirm = 'skipTraining';
   else if (dayType === 'hub' && saveData.hoursUsedToday < dayHours()) pendingConfirm = 'skipDay';
@@ -5463,7 +5489,7 @@ function renderAgentSkipConfirm() {
     drawButton(bx + 20, bY + 42, bw - 40, 30, 'Do it anyway', () => { pendingConfirm = null; saveData.reserveAck = dayStamp(); saveGame(); }, '#775f1a', 12);
     return;
   }
-  if (kind === 'skipMatch') drawButton(bx + 20, bY, bw - 40, 34, 'Go to Match', () => { pendingConfirm = null; goToScene('MATCH'); }, '#7d3a3a', 14);
+  if (kind === 'skipMatch') drawButton(bx + 20, bY, bw - 40, 34, 'Go to Match', () => { pendingConfirm = null; enterMatch(); }, '#7d3a3a', 14);
   else if (kind === 'skipTraining') drawButton(bx + 20, bY, bw - 40, 34, 'Go to Training', () => { pendingConfirm = null; goToScene('TRAINING'); }, '#3a7d3a', 14);
   else drawButton(bx + 20, bY, bw - 40, 34, 'Keep Going', () => { pendingConfirm = null; }, '#2e4d2e', 14);
   drawButton(bx + 20, bY + 42, bw - 40, 30, kind === 'skipDay' ? 'Skip Anyway' : 'Skip Anyway (costs you)', () => {
