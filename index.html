@@ -129,7 +129,7 @@ function defaultSave() {
     relationshipStats: {
       teammates: 0, manager: 0, fans: 0, kit: 0
     },
-    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null,
+    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null, morale: 60, formLog: [], dayStart: null,
     perks: [],
     money: 100, sponsors: [], sponsorStrikes: {}, sponsorCooldown: {}, homeTier: 0, carTier: 0, moneyLog: [],
     buzz: 0,
@@ -196,11 +196,30 @@ function weeklyIncome() {
 function weeklyCosts(home = saveData.homeTier, car = saveData.carTier) { return HOMES[home].weekly + CARS[car].weekly; }
 function dayHours() { return 8 + Math.min(3, HOMES[saveData.homeTier || 0].hours + CARS[saveData.carTier || 0].hours); }
 function restMult() { return 1 + HOMES[saveData.homeTier || 0].rest; }
+// morale (how you feel) nudges every stat by up to 6%; form (recent ratings) nudges how many chances you get
+function clampMorale(v) { return Math.max(0, Math.min(100, Math.round(v))); }
+function addMorale(d) { saveData.morale = clampMorale((saveData.morale === undefined ? 60 : saveData.morale) + d); }
+function moraleMult() { const m = saveData.morale === undefined ? 60 : saveData.morale; return 1 + (m - 50) / 50 * 0.06; }
+function formValue() {
+  const log = saveData.formLog || [];
+  if (!log.length) return 50;
+  const last = log.slice(-3);
+  const avg = last.reduce((a, b) => a + b, 0) / last.length;
+  return Math.max(0, Math.min(100, Math.round((avg - 4) / 6 * 100)));
+}
+function matchRating(m) {
+  const won = m.eventLog.filter(e => e.success).length, lost = m.eventLog.length - won;
+  const goals = m.eventLog.filter(e => e.success && (e.type === 'finish' || e.type === 'header' || e.type === 'freekick')).length;
+  let r = 6 + won * 0.7 - lost * 0.5 + goals * 0.3;
+  r += m.homeScore > m.awayScore ? 0.6 : m.homeScore < m.awayScore ? -0.4 : 0;
+  return Math.round(Math.max(3, Math.min(10, r)) * 10) / 10;
+}
+function shortMoney(n) { n = Math.round(n); return n >= 1e6 ? '\u00a3' + (n / 1e6).toFixed(1) + 'm' : n >= 10000 ? '\u00a3' + Math.round(n / 1000) + 'k' : n >= 1000 ? '\u00a3' + (n / 1000).toFixed(1) + 'k' : '\u00a3' + n; }
 function effStat(stat) {
   let v = (saveData.sportingStats && saveData.sportingStats[stat]) || 0;
   for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp && sp.boost[stat]) v += sp.boost[stat]; }
   v += gearBoost(stat);
-  return Math.min(100, v);
+  return Math.min(100, Math.round(v * moraleMult()));
 }
 function sponsorOffers() {
   return SPONSORS.filter(sp => saveData.buzz >= sp.minBuzz && !(saveData.sponsors || []).includes(sp.id) && (saveData.sponsorCooldown[sp.id] || 0) <= saveData.week + saveData.season * 100);
@@ -533,7 +552,7 @@ function updateMissing() {
     if (abs - saveData.lastMet[k] >= missGap()) {
       const lost = Math.min(rel[k], k === 'kit' ? 1 : (rel[k] >= 20 ? 3 : 2));
       rel[k] -= lost; saveData.relSnap[k] = rel[k]; saveData.lastMet[k] = abs - 2;
-      saveData.missPending = { npc: who[k], track: k, lost }; return;
+      saveData.missPending = { npc: who[k], track: k, lost }; addMorale(-3); return;
     }
   }
 }
@@ -557,6 +576,10 @@ function nextDay() {
   updateMissing();
   // sleeping restores some stamina; a higher Stamina stat recovers faster
   saveData.stamina = Math.min(100, saveData.stamina + Math.round((12 + effStat('stamina') * 0.2) * (1 + (restMult() - 1) * 2)));
+  // morale drifts: good sleep helps, exhaustion and an empty purse hurt, and it settles back from extremes
+  { const m0 = saveData.morale === undefined ? 60 : saveData.morale;
+    addMorale(1 + (saveData.homeTier >= 2 ? 1 : 0) - (saveData.stamina < 30 ? 2 : 0) - (saveData.money <= 0 ? 1 : 0) - (m0 > 85 ? 1 : 0) + (m0 < 25 ? 1 : 0)); }
+  saveData.dayStart = { stamina: saveData.stamina, form: formValue(), morale: saveData.morale, money: saveData.money };
   saveGame();
   goToScene('HUB');
   if (payLines && !dialogue) openDialogue('agent', 'The Agent', payLines.concat(sponsorOffers().length && saveData.sponsors.length < sponsorSlots() ? ['A sponsor wants to talk to you. Check Money in the Menu.'] : []));
@@ -905,6 +928,7 @@ const CLOSING_LINES = {
 function resolveTask() {
   const t = dialogue.taskDef;
   advanceTime(t.hours);
+  addMorale(1);
   if (t.track) saveData.relationshipStats[t.track] = (saveData.relationshipStats[t.track] || 0) + t.relGain;
   if (t.staminaDelta) saveData.stamina = Math.max(0, Math.min(100, saveData.stamina + t.staminaDelta));
   if (t.introStep) saveData.introSteps[t.introStep] = true;
@@ -1546,6 +1570,7 @@ function questFinish(speaker, lines, mult) {
     if (st.step >= a.steps.length) { fx = mergeFx(fx, a.final); extra.push(a.text); }
     else extra.push('The next part of this story comes next week.');
   }
+  addMorale(2);
   saveData.quest = null;
   saveData.questHistory = (saveData.questHistory || []).concat(q.id).slice(-12);
   saveData.questsDone = (saveData.questsDone || 0) + 1;
@@ -3697,7 +3722,7 @@ function buildMatchBeats() {
   while (events.length < 3) events.push(byChance[0]);
   // better stats earn more chances: up to 8 for a player well above the league
   const avgEdge = allTypes.reduce((a, t) => a + effStat(EVENT_STAT_MAP[t]) - leagueBaseline(), 0) / allTypes.length;
-  const extraP = Math.max(0.3, Math.min(0.75, 0.4 + avgEdge * 0.012));
+  const extraP = Math.max(0.3, Math.min(0.75, 0.4 + avgEdge * 0.012 + (formValue() - 50) * 0.002));
   while (events.length < 8 && Math.random() < extraP) events.push(allTypes[Math.floor(Math.random() * allTypes.length)]);
   // only types that really didn't come up, weakest stat first (that's the one worth training)
   const missingTypes = allTypes.filter(t => !events.includes(t)).sort((a, b) => effStat(EVENT_STAT_MAP[a]) - effStat(EVENT_STAT_MAP[b]));
@@ -3785,6 +3810,10 @@ function matchAdvanceBeat() {
     saveData.buzz = Math.max(0, saveData.buzz + buzzGain);
     m.buzzGain = buzzGain;
     m.news = sponsorMatchReview(m);
+    m.rating = matchRating(m);
+    saveData.formLog = (saveData.formLog || []).concat(m.rating).slice(-5);
+    m.moraleGain = (m.homeScore > m.awayScore ? 8 : m.homeScore === m.awayScore ? 2 : -6) + Math.round((m.rating - 6) * 1.5);
+    addMorale(m.moraleGain);
     processLeagueGameweek(m.homeScore, m.awayScore);
     saveData.matchPlayedThisWeek = true;
     advanceTime(3);
@@ -4824,6 +4853,12 @@ function renderMatch() {
         y += 24;
       }
     }
+    if (typeof m.rating === 'number') {
+      y += 6;
+      ctx.fillStyle = '#9ad0ff'; ctx.font = 'bold 14px monospace';
+      ctx.fillText(`Rating ${m.rating.toFixed(1)}  \u2022  Morale ${m.moraleGain >= 0 ? '+' : ''}${m.moraleGain}  \u2022  Form ${formValue()}`, canvas.width / 2, y);
+      y += 18;
+    }
     if (typeof m.buzzGain === 'number') {
       y += 8;
       ctx.fillStyle = '#ffd23f';
@@ -5102,38 +5137,47 @@ function renderMatch() {
 }
 
 const STATUS_BAR_H = 62;
+const CHIP_HELP = {
+  stamina: ['Stamina is your energy. Drills, tasks and matches use it, and sleeping or resting brings it back.', 'A better home and a higher Stamina stat make you recover faster.'],
+  form: ['Form is how you have been playing: the average of your last three match ratings.', 'Good form brings you more chances in matches, and sponsors and scouts notice it.'],
+  morale: ['Morale is how you feel. Wins, good ratings, finished jobs and good sleep lift it. Losses, skipped days and neglected friends drag it down.', 'High morale boosts every stat by up to 6%. Low morale cuts them by the same.'],
+  money: ['Your balance. Wages and sponsors come in each week, and bills go out.', 'Open Money in the Menu to spend it.']
+};
+function statChip(x, w, key, label, valueText, pct, color, delta) {
+  ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fillRect(x, 32, w, 27);
+  ctx.fillStyle = color; ctx.fillRect(x, 32, 3, 27);
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.fillStyle = '#9fb0c0'; ctx.font = 'bold 12px monospace'; ctx.fillText(label, x + 7, 41);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 14px monospace'; ctx.fillText(valueText, x + 7 + (label ? ctx.measureText(label).width + 5 : 0) , 41);
+  if (delta) { ctx.fillStyle = delta > 0 ? '#5fd35f' : '#e05a5a'; ctx.font = '12px monospace'; ctx.textAlign = 'right'; ctx.fillText(delta > 0 ? '\u25B2' : '\u25BC', x + w - 4, 41); ctx.textAlign = 'left'; }
+  ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(x + 6, 52, w - 10, 4);
+  if (pct !== null) { ctx.fillStyle = color; ctx.fillRect(x + 6, 52, Math.round((w - 10) * Math.max(0, Math.min(1, pct))), 4); }
+  buttons.push({ x, y: 32, w, h: 27, onClick: () => { if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !boardOpen) openDialogue('agent', 'The Agent', CHIP_HELP[key]); } });
+}
+function levelColour(p) { return p > 0.6 ? '#3ea23e' : p > 0.3 ? '#c9a227' : '#c23838'; }
 function renderStatusBar() {
   ctx.fillStyle = 'rgba(0,0,0,0.8)';
   ctx.fillRect(0, 0, canvas.width, STATUS_BAR_H);
 
   const dayName = DAYS[saveData.dayIndex];
   const dayType = getDayType(saveData.dayIndex);
-  const typeLabel = dayType === 'training' ? 'Training Day' : dayType === 'match' ? 'Match Day' : 'Hub Day';
+  const typeLabel = dayType === 'training' ? 'Training' : dayType === 'match' ? 'Match Day' : 'Hub Day';
 
   ctx.fillStyle = '#fff';
   ctx.font = 'bold 13px monospace';
   ctx.textAlign = 'left';
   ctx.textBaseline = 'middle';
-  let label = `Wk ${saveData.week} • ${dayName} (${typeLabel})`;
-  label += ` • ${saveData.hoursUsedToday}/${dayHours()}h`;
-  ctx.fillText(label, 8, 18);
+  ctx.fillText(`Wk ${saveData.week} ${dayName.slice(0, 3)} \u2022 ${typeLabel} \u2022 ${saveData.hoursUsedToday}/${dayHours()}h`, 6, 16);
 
   const dayDone = saveData.hoursUsedToday >= dayHours();
-  drawButton(canvas.width - 96, 4, 90, 28, dayDone ? 'Next Day ▶' : 'Skip Day ▶', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 13);
+  drawButton(canvas.width - 96, 3, 90, 26, dayDone ? 'Next Day \u25B6' : 'Skip Day \u25B6', requestNextDay, dayDone ? '#775f1a' : '#3d3d5c', 13);
 
-  ctx.fillStyle = '#ddd';
-  ctx.font = 'bold 13px monospace';
-  ctx.textAlign = 'left';
-  ctx.fillText(`Stamina ${saveData.stamina}/100`, 8, 46);
-
-  const barX = 132, barY = 39, barW = canvas.width - barX - 10, barH = 14;
-  ctx.fillStyle = '#333';
-  ctx.fillRect(barX, barY, barW, barH);
-  const pct = saveData.stamina / 100;
-  ctx.fillStyle = pct > 0.6 ? '#3ea23e' : pct > 0.3 ? '#c9a227' : '#c23838';
-  ctx.fillRect(barX, barY, barW * pct, barH);
-  ctx.strokeStyle = '#888';
-  ctx.strokeRect(barX, barY, barW, barH);
+  const ds = saveData.dayStart || {}, form = formValue(), mor = saveData.morale === undefined ? 60 : saveData.morale;
+  const dir = (now, then) => then === undefined ? 0 : Math.sign(Math.round(now) - Math.round(then));
+  statChip(4, 80, 'stamina', 'STA', String(saveData.stamina), saveData.stamina / 100, levelColour(saveData.stamina / 100), dir(saveData.stamina, ds.stamina));
+  statChip(88, 80, 'form', 'FRM', String(form), form / 100, levelColour(form / 100), dir(form, ds.form));
+  statChip(172, 80, 'morale', 'MOR', String(mor), mor / 100, levelColour(mor / 100), dir(mor, ds.morale));
+  statChip(256, 100, 'money', '', shortMoney(saveData.money), null, '#ffd23f', dir(saveData.money, ds.money));
 }
 
 let pendingConfirm = null;
@@ -5154,9 +5198,9 @@ function requestNextDay() {
 }
 function addRel(track, d) { saveData.relationshipStats[track] = Math.max(0, (saveData.relationshipStats[track] || 0) + d); }
 function skipPenalty(kind) {
-  if (kind === 'skipTraining') { addRel('manager', -3); addRel('teammates', -3); }
+  if (kind === 'skipTraining') { addRel('manager', -3); addRel('teammates', -3); addMorale(-4); }
   else if (kind === 'skipMatch') {
-    addRel('manager', -6); addRel('teammates', -6); addRel('fans', -4);
+    addRel('manager', -6); addRel('teammates', -6); addRel('fans', -4); addMorale(-10);
     saveData.buzz = Math.max(0, saveData.buzz - 5);
     processLeagueGameweek(0, 3);
     saveData.matchPlayedThisWeek = true;
