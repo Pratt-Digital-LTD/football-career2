@@ -217,7 +217,7 @@ function formValue() {
 function matchRating(m) {
   const won = m.eventLog.filter(e => e.success).length, lost = m.eventLog.length - won;
   const goals = m.eventLog.filter(e => e.success && (e.type === 'finish' || e.type === 'header' || e.type === 'freekick')).length;
-  let r = 6 + won * 0.7 - lost * 0.5 + goals * 0.3;
+  let r = 6 + won * 0.7 - lost * 0.5 + goals * 0.3 + m.eventLog.reduce((a, e) => a + (e.r || 0), 0);
   r += m.homeScore > m.awayScore ? 0.6 : m.homeScore < m.awayScore ? -0.4 : 0;
   return Math.round(Math.max(3, Math.min(10, r)) * 10) / 10;
 }
@@ -2025,6 +2025,61 @@ function renderMini() {
   }
 }
 
+// ---- Week strip: seven days, what each one is, and projected energy ----
+function sleepRegen() { return Math.round((12 + effStat('stamina') * 0.2) * (1 + (restMult() - 1) * 2)) + (staffHas('nutri') ? 3 : 0); }
+function weekProjection() {
+  const out = [], today = saveData.dayIndex;
+  let e = saveData.stamina;
+  for (let d = 0; d < 7; d++) {
+    const type = getDayType(d);
+    const row = { d, type, past: d < today, today: d === today };
+    if (d < today) { out.push(row); continue; }
+    if (d > today) e = Math.min(100, e + sleepRegen());
+    row.start = e;
+    const cost = type === 'training' ? (d === today && trainedToday() ? 0 : 35) : type === 'match' ? (d === today && saveData.matchPlayedThisWeek ? 0 : 30) : 0;
+    e = Math.max(0, e - cost);
+    row.end = e; row.cost = cost;
+    out.push(row);
+  }
+  return out;
+}
+function drawWeekStrip() {
+  const proj = weekProjection(), pw = 49, gap = 2, x0 = 3, y = 66, h = 28;
+  proj.forEach((r, i) => {
+    const x = x0 + i * (pw + gap);
+    const col = r.type === 'training' ? '#2e5c3a' : r.type === 'match' ? '#7a4a14' : '#2a3442';
+    uiBox(x, y, pw, h, r.past ? 'rgba(10,16,26,0.55)' : col, r.today ? '#ffd23f' : r.past ? '#2a3442' : '#445');
+    uiTxt(DAYS[r.d].slice(0, 3) + (r.type === 'training' ? ' T' : r.type === 'match' ? ' M' : ''), x + pw / 2, y + 8, 'bold 11px monospace', r.past ? '#667' : '#fff', 'center');
+    if (r.past) uiTxt('done', x + pw / 2, y + 20, '11px monospace', '#667', 'center');
+    else uiTxt(String(r.start), x + pw / 2, y + 20, 'bold 11px monospace', levelColour(r.start / 100), 'center');
+  });
+  buttons.push({ x: 0, y: 64, w: 360, h: 32, onClick: () => { if (!dialogue && !pendingConfirm && !boardOpen && !tipsOpen) infoSheet = 'week'; } });
+}
+function renderWeekSheet() {
+  const X = 12, Y = 98, W = 336, proj = weekProjection();
+  uiBox(X, Y, W, 484, '#16222f', '#3d4a5a');
+  uiTxt('This week', X + 14, Y + 24, 'bold 15px monospace', '#ffd766');
+  uiTxt(`${saveData.club}, Div ${divisionNum()}, Wk ${saveData.week}, S${saveData.season}`, X + W - 14, Y + 24, '12px monospace', '#9fb0c0', 'right');
+  uiTxt(`Energy each morning. Sleep gives about ${sleepRegen()}.`, X + 14, Y + 46, '12px monospace', '#9fb0c0');
+  let y = Y + 64;
+  proj.forEach(r => {
+    const lab = r.type === 'training' ? 'Training' : r.type === 'match' ? 'Match day' : 'Hub day';
+    uiBox(X + 10, y, W - 20, 42, r.today ? '#2a3a2a' : '#1d2733', r.today ? '#ffd23f' : '#3d4a5a');
+    uiTxt(DAYS[r.d] + (r.today ? ' (today)' : ''), X + 20, y + 13, 'bold 12px monospace', r.past ? '#667' : '#fff');
+    uiTxt(lab + (r.cost ? `, costs about ${r.cost}` : ''), X + 20, y + 31, '12px monospace', r.past ? '#556' : '#9fb0c0');
+    if (!r.past) {
+      uiTxt(String(r.start), X + W - 20, y + 13, 'bold 13px monospace', levelColour(r.start / 100), 'right');
+      uiBox(X + W - 120, y + 26, 100, 8, 'rgba(0,0,0,0.55)', null);
+      uiBox(X + W - 120, y + 26, Math.round(100 * r.start / 100), 8, levelColour(r.start / 100), null);
+    } else uiTxt('done', X + W - 20, y + 20, '12px monospace', '#556', 'right');
+    y += 46;
+  });
+  const mr = proj.find(r => r.type === 'match' && !r.past);
+  const note = mr ? (mr.start < 50 ? `Match day energy looks low (${mr.start}). Skip a drill or rest.` : mr.start < 70 ? `Match day energy ${mr.start}. Fine, but a late drill will cost you.` : `Match day energy ${mr.start}. You are set.`) : 'The match is done for the week.';
+  wrapLines(note, W - 28).forEach(ln => { uiTxt(ln, X + 14, y + 10, '12px monospace', mr && mr.start < 50 ? '#f0a050' : '#c8d4e0'); y += 15; });
+  uiTxt('Plan assumes one drill on each training day.', X + 14, y + 14, '11px monospace', '#7a8a9a');
+  drawButton(X + 88, Y + 484 - 42, W - 176, 34, 'Got it', () => { infoSheet = null; }, '#775f1a', 14);
+}
 function renderHub() {
   const stage = introStage();
   if (saveData.agentLastStage !== stage && !dialogue && !interiorZoneId) {
@@ -2147,17 +2202,7 @@ function renderHub() {
   items.sort((a, b) => a.y - b.y);
   for (const it of items) it.draw();
 
-  {
-    const label = `${saveData.club}  \u2022  Div ${divisionNum()}  \u2022  Wk ${saveData.week}  \u2022  S${saveData.season}`;
-    ctx.font = 'bold 12px monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    const tw = ctx.measureText(label).width + 20;
-    ctx.fillStyle = 'rgba(10,20,30,0.78)';
-    ctx.fillRect(Math.round(canvas.width / 2 - tw / 2) - 12, 70, Math.round(tw), 22);
-    ctx.fillStyle = '#fff';
-    ctx.fillText(label, canvas.width / 2 - 12, 81);
-  }
+  drawWeekStrip();
   drawQuestGlint();
   if (saveData.quest && !dialogue) drawButton(8, 98, 344, 22, questChipText() + '  (tap for hint)', openQuestInfo, '#2a4a2a', 12);
 
@@ -2654,8 +2699,11 @@ function applyDrillStatGain(drillType, performanceRatio) {
   if (rep3) performanceRatio = performanceRatio * 0.5;
   const hurt = trainingInjury();
   const ratio = Math.max(0, Math.min(1, performanceRatio));
-  let mainGain = Math.max(1, Math.round(1 + ratio * 4));   // 1-5
-  let secondaryGain = Math.max(1, Math.round(mainGain / 2)); // roughly half
+  // gains shrink as a stat climbs: fast early, a real grind near the top
+  const dim = st => Math.max(0.2, 1 - 0.75 * Math.pow((saveData.sportingStats[st] || 0) / 100, 1.2));
+  const rnd = (x, st) => { const f = Math.floor(x) + (Math.random() < x % 1 ? 1 : 0); return (saveData.sportingStats[st] || 0) < 90 ? Math.max(1, f) : f; };
+  let mainGain = rnd((1 + ratio * 4) * dim(map.main), map.main);   // 1-5 at the bottom
+  let secondaryGain = rnd((1 + ratio * 4) / 2 * dim(map.secondary), map.secondary);
   if (staffHas('trainer')) { const f = x => Math.floor(x * 1.06) + (Math.random() < (x * 1.06) % 1 ? 1 : 0); mainGain = f(mainGain); secondaryGain = f(secondaryGain); }
   saveData.sportingStats[map.main] = Math.min(100, saveData.sportingStats[map.main] + mainGain);
   saveData.sportingStats[map.secondary] = Math.min(100, saveData.sportingStats[map.secondary] + secondaryGain);
@@ -3676,7 +3724,7 @@ const MATCH_SIM_TEXTS = [
 // Rough league baseline that scales with club level — used as the yardstick
 // for whether a stat is "good for this league" or not.
 function leagueBaseline() {
-  return 30 + (saveData.level - 1) * 6;
+  return 30 + (saveData.level - 1) * 14;
 }
 
 // ---- League: table, fixtures, lightweight simulation of the rest of the division ----
@@ -3898,6 +3946,7 @@ function matchAdvanceBeat() {
 
   m.beatIndex++;
   m.eventSub = null;
+  m.approach = null;
   m.perkActive = null;
 
   const newBeat = matchCurrentBeat();
@@ -3916,7 +3965,7 @@ function matchAdvanceBeat() {
   if (m.finished && !m.buzzApplied) {
     m.buzzApplied = true;
     const eventsWon = m.eventLog.filter(e => e.success).length;
-    const buzzGain = Math.round(m.homeScore * 4 + eventsWon * 1);
+    const buzzGain = Math.round(m.homeScore * 4 + eventsWon * 1 + (m.apBuzz || 0));
     saveData.buzz = Math.max(0, saveData.buzz + buzzGain);
     m.buzzGain = buzzGain;
     m.news = sponsorMatchReview(m);
@@ -3940,9 +3989,64 @@ function matchCurrentBeat() {
   return matchState.beats[Math.min(matchState.beatIndex, matchState.beats.length - 1)];
 }
 
+// ---- Approach cards: pick how to play the moment, then do the timing bit ----
+// w: window width multiplier, r: rating swing, e: extra energy, b: extra buzz on success
+const APPROACHES = {
+  finish: [
+    { id: 'safe', name: 'Place it', desc: 'Pick your corner and side-foot it.', w: 1.15, rw: -0.3, rl: 0.1, e: 0, b: 0, tag: 'Bigger window, smaller reward' },
+    { id: 'std', name: 'Hit it clean', desc: 'Strike it the way you always do.', w: 1, rw: 0, rl: 0, e: 0, b: 0, tag: 'Normal window, normal reward' },
+    { id: 'bold', name: 'Blast it', desc: 'All power, no room for error.', w: 0.8, rw: 0.9, rl: -0.3, e: 3, b: 3, tag: 'Tight window, big reward, harsh miss' }],
+  header: [
+    { id: 'safe', name: 'Nod it down', desc: 'Guide it to a team mate.', w: 1.15, rw: -0.3, rl: 0.1, e: 0, b: 0, tag: 'Bigger window, smaller reward' },
+    { id: 'std', name: 'Meet it', desc: 'Attack the ball at the right moment.', w: 1, rw: 0, rl: 0, e: 0, b: 0, tag: 'Normal window, normal reward' },
+    { id: 'bold', name: 'Power it', desc: 'Leap early and hit it hard.', w: 0.8, rw: 0.9, rl: -0.3, e: 3, b: 3, tag: 'Tight window, big reward, harsh miss' }],
+  tackle: [
+    { id: 'safe', name: 'Jockey', desc: 'Stay on your feet and show him out.', w: 1.15, rw: -0.3, rl: 0.1, e: 0, b: 0, tag: 'Bigger window, smaller reward' },
+    { id: 'std', name: 'Stand tall', desc: 'Win the ball with a firm challenge.', w: 1, rw: 0, rl: 0, e: 0, b: 0, tag: 'Normal window, normal reward' },
+    { id: 'bold', name: 'Slide in', desc: 'Go to ground. A miss can hurt.', w: 0.8, rw: 0.9, rl: -0.3, e: 3, b: 3, tag: 'Tight window, big reward, injury risk' }],
+  intercept: [
+    { id: 'safe', name: 'Hold shape', desc: 'Stay in position and cut the lane.', w: 1.15, rw: -0.3, rl: 0.1, e: 0, b: 0, tag: 'Bigger window, smaller reward' },
+    { id: 'std', name: 'Read the pass', desc: 'Step in as it is played.', w: 1, rw: 0, rl: 0, e: 0, b: 0, tag: 'Normal window, normal reward' },
+    { id: 'bold', name: 'Gamble on it', desc: 'Dart in early to steal it.', w: 0.8, rw: 0.9, rl: -0.3, e: 3, b: 3, tag: 'Tight window, big reward, harsh miss' }]
+};
+const APPROACH_SITUATION = { finish: 'You are through on goal.', header: 'A cross is coming in.', tackle: 'They are running at you.', intercept: 'A pass is about to be played.' };
+function applyApproach(s, ap) {
+  s.ap = ap;
+  if (ap.w === 1) return;
+  if (s.sweetLo !== undefined) { const c = (s.sweetLo + s.sweetHi) / 2, hw = (s.sweetHi - s.sweetLo) / 2 * ap.w; s.sweetLo = c - hw; s.sweetHi = c + hw; }
+  else if (s.zoneLo2 !== undefined) { const g = (s.zoneHi - s.zoneLo) * ap.w; s.zoneHi = s.zoneLo + g; s.zoneLo2 = s.zoneHi2 - g; }
+  else if (s.zoneLo !== undefined) { const c = (s.zoneLo + s.zoneHi) / 2, hw = (s.zoneHi - s.zoneLo) / 2 * ap.w; s.zoneLo = c - hw; s.zoneHi = c + hw; }
+}
+function suggestedApproach(type) {
+  const v = effStat(EVENT_STAT_MAP[type]), b = leagueBaseline();
+  if (v < b - 2 || saveData.stamina < 40) return 'safe';
+  if (v > b + 8 && saveData.stamina > 60) return 'bold';
+  return 'std';
+}
+function renderApproachCards(type) {
+  const m = matchState, cx = canvas.width / 2;
+  uiTxt('Pick your approach', cx, 172, 'bold 16px monospace', '#ffd766', 'center');
+  uiTxt(APPROACH_SITUATION[type], cx, 194, '13px monospace', '#c8d4e0', 'center');
+  const v = effStat(EVENT_STAT_MAP[type]), b = leagueBaseline();
+  uiTxt(`${EVENT_STAT_LABEL[type]} ${v} (league level ${b}), energy ${saveData.stamina}`, cx, 214, '12px monospace', '#9fb0c0', 'center');
+  const sug = suggestedApproach(type);
+  APPROACHES[type].forEach((ap, i) => {
+    const y = 234 + i * 104, hot = ap.id === sug;
+    uiBox(12, y, 336, 94, hot ? '#27402b' : '#1d2733', hot ? '#8ae08a' : '#3d4a5a');
+    uiTxt(ap.name, 24, y + 18, 'bold 15px monospace', '#fff');
+    if (hot) uiTxt('Suggested', 336, y + 18, 'bold 12px monospace', '#8ae08a', 'right');
+    uiTxt(ap.desc, 24, y + 42, '12px monospace', '#c8d4e0');
+    uiTxt(ap.tag + (ap.e ? ', +' + ap.e + ' energy' : ''), 24, y + 66, '12px monospace', ap.id === 'bold' ? '#f0a050' : ap.id === 'safe' ? '#8ac0ff' : '#9fb0c0');
+    buttons.push({ x: 12, y, w: 336, h: 94, onClick: () => { m.approach = ap; } });
+  });
+}
 function matchLogEvent(type, success, bad) {
+  const ap = matchState.eventSub && matchState.eventSub.ap;
+  if (ap && ap.id === 'bold' && !success && type === 'tackle') bad = true;
   const why = success ? null : whyFailed(type, !!bad);
-  matchState.eventLog.push({ type, success, bad: !success && !!bad, why });
+  let rr = 0;
+  if (ap) { rr = success ? ap.rw : ap.rl; if (ap.e) saveData.stamina = Math.max(0, saveData.stamina - ap.e); if (success && ap.b) matchState.apBuzz = (matchState.apBuzz || 0) + ap.b; }
+  matchState.eventLog.push({ type, success, bad: !success && !!bad, why, r: rr, ap: ap ? ap.id : null });
   if (why && matchState.eventSub) matchState.eventSub.why = why;
   if (success && TRAITS[type]) traitCount(type, true);
   if (success && (type === 'finish' || type === 'freekick')) { matchState.homeScore++; recordGoal(); }
@@ -5133,6 +5237,33 @@ const MATCH_TUTORIAL_LINES = [
   "Tap Tutorial on this screen whenever you want this again."
 ];
 
+function renderMatchHud(m) {
+  const cx = canvas.width / 2;
+  ctx.textBaseline = 'middle';
+  uiTxt(`${m.minutesPlayed}'   ${saveData.club}  ${m.homeScore} - ${m.awayScore}  ${m.opponentName || 'Opposition'}`, cx, 114, 'bold 14px monospace', '#fff', 'center');
+  // energy bar
+  const en = saveData.stamina / 100;
+  uiTxt('EN ' + saveData.stamina, 14, 134, 'bold 12px monospace', levelColour(en));
+  uiBox(58, 129, 100, 9, 'rgba(0,0,0,0.55)', '#445');
+  uiBox(58, 129, Math.round(100 * en), 9, levelColour(en), null);
+  uiBox(58 + 20 - 1, 127, 2, 13, '#e05a5a', null); // subbed off below 20
+  // one dot per big moment: green won, red missed, gold now, outline to come
+  const evs = m.beats.filter(b => b.kind === 'event');
+  const cur = m.beats[Math.min(m.beatIndex, m.beats.length - 1)];
+  const dw = Math.min(16, Math.floor(160 / Math.max(1, evs.length)));
+  const x0 = 348 - evs.length * dw;
+  let done = 0;
+  evs.forEach((b, i) => {
+    const px = x0 + i * dw + dw / 2, py = 134, r = 4;
+    ctx.beginPath(); ctx.arc(px, py, r, 0, Math.PI * 2);
+    const e = m.eventLog[i];
+    if (b === cur && !m.finished) { ctx.fillStyle = '#ffd23f'; ctx.fill(); }
+    else if (e) { ctx.fillStyle = e.success ? '#3ea23e' : '#c04040'; ctx.fill(); }
+    else { ctx.strokeStyle = '#7a8a9a'; ctx.lineWidth = 1; ctx.stroke(); }
+  });
+  if (m.planName) uiTxt(m.planName, x0 - 8, 134, '11px monospace', '#9fb0c0', 'right');
+  if (saveData.stamina < 35 && !m.finished) uiTxt('Tiring: under 20 and you are subbed off', cx, 148, '11px monospace', '#f0a050', 'center');
+}
 function renderMatch() {
   ctx.fillStyle = '#1e2a3a';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -5143,7 +5274,7 @@ function renderMatch() {
   drawStadiumBand(STATUS_BAR_H);
   // while a header is in the air the ball falls through the top of the screen, so keep the HUD out of the way
   const hb = (matchState && !matchState.finished) ? matchCurrentBeat() : null;
-  const hideHud = !!(hb && hb.kind === 'event' && hb.type === 'header');
+  const hideHud = !!(hb && hb.kind === 'event' && hb.type === 'header' && (matchState.approach || matchState.eventSub));
   if (!hideHud) {
     ctx.fillStyle = 'rgba(10,16,26,0.62)';
     ctx.fillRect(0, STATUS_BAR_H + 6, canvas.width, matchState ? 80 : 190);
@@ -5163,10 +5294,7 @@ function renderMatch() {
 
   const m = matchState;
   ctx.font = '11px monospace';
-  if (!hideHud) {
-    ctx.fillText(`${m.minutesPlayed}'  ${saveData.club} ${m.homeScore} - ${m.awayScore} ${m.opponentName || 'Opposition'}`, canvas.width / 2, 116);
-    ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 136);
-  }
+  if (!hideHud) renderMatchHud(m);
 
   if (m.finished) {
     renderMatchResult(m);
@@ -5231,10 +5359,12 @@ function renderMatch() {
   }
 
   if (!m.eventSub) {
+    if (APPROACHES[beat.type] && !m.approach) { renderApproachCards(beat.type); return; }
     if (beat.type === 'header') matchStartHeader();
     else if (beat.type === 'finish') matchStartFinish();
     else if (beat.type === 'pass') matchStartPass();
     else if (beat.type === 'tackle' || beat.type === 'intercept') matchStartDefend(beat.type);
+    if (m.eventSub && m.approach && APPROACHES[beat.type]) applyApproach(m.eventSub, m.approach);
   }
   const s = m.eventSub;
   drawPerkButton(beat.type);
@@ -5526,6 +5656,7 @@ const CHIP_INFO = {
     note: 'Open Money in the Menu to spend it.' }
 };
 function renderInfoSheet() {
+  if (infoSheet === 'week') { renderWeekSheet(); return; }
   const key = infoSheet, I = CHIP_INFO[key];
   if (!I) { infoSheet = null; return; }
   const ds = saveData.dayStart || {};
@@ -5587,6 +5718,9 @@ function renderInfoSheet() {
 // ---- Help and tips (reopen the beginner advice any time) ----
 let tipsOpen = false, tipsIdx = -1;
 const TIPS = [
+  ['The week strip', 'The row under the top bar shows all seven days. T is training, M is match day, and the number is your projected energy that morning. Tap it for the full plan. Keep match day energy above 50.'],
+  ['Match approaches', 'Before a chance you pick an approach. Safe gives a bigger window but a smaller reward. Bold shrinks the window for a big reward and a harsher miss. The suggested one fits your stats and energy.'],
+  ['Fatigue', 'Below 60 energy every drill risks a knock. Doing the same drill a third time in a week halves the gain. Stats get harder to raise the higher they climb.'],
   ['Your day', 'You get 8 hours a day at the hub, more with a better home or car. Jobs, resting and the first drill of a training day all use hours. Skip Day moves on early and warns you before you miss a drill or a match.'],
   ['Energy and rest', 'Energy drops with drills, jobs and matches. Rest or sleep to refill it. Below 50 you start on the bench, below 30 you are left out, and injury risk climbs.'],
   ['Training', 'Training days are Tuesday and Thursday. Pick a drill to raise a stat. Your boots wear a little each time, and the best stats win you more chances on Saturday.'],
