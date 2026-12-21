@@ -818,11 +818,17 @@ function pathLabel() {
 // (toward Fan Zone/Kit Room), left on screen 2 (back toward Manager's/Training).
 function drawPathArrow(pointRight) {
   const cy = PATH_Y + PATH_H / 2;
-  const size = 14;
-  const cx = pointRight ? canvas.width - 34 : 34;
+  const pulse = 1 + Math.sin(performance.now() / 260) * 0.08;
+  const size = 22 * pulse;
+  const cx = pointRight ? canvas.width - 28 : 28;
+  // soft strip so the whole edge reads as one big tap target
+  const g = ctx.createLinearGradient(pointRight ? canvas.width - EDGE_ZONE_W : EDGE_ZONE_W, 0, pointRight ? canvas.width : 0, 0);
+  g.addColorStop(0, 'rgba(255,221,119,0)'); g.addColorStop(1, 'rgba(255,221,119,0.28)');
+  ctx.fillStyle = g;
+  ctx.fillRect(pointRight ? canvas.width - EDGE_ZONE_W : 0, EDGE_ZONE_Y, EDGE_ZONE_W, EDGE_ZONE_H);
   ctx.fillStyle = '#ffdd77';
   ctx.strokeStyle = '#3a2a10';
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 2;
   ctx.beginPath();
   if (pointRight) {
     ctx.moveTo(cx - size / 2, cy - size);
@@ -837,15 +843,21 @@ function drawPathArrow(pointRight) {
   ctx.fill();
   ctx.stroke();
 }
+// big invisible tap zones at the screen edges: tap anywhere in one to walk to the next screen
+const EDGE_ZONE_W = 72, EDGE_ZONE_Y = PATH_Y - 70, EDGE_ZONE_H = PATH_H + 140;
+function pushEdgeZones() {
+  if (hubArea < HUB_MAX_AREA) buttons.push({ x: canvas.width - EDGE_ZONE_W, y: EDGE_ZONE_Y, w: EDGE_ZONE_W, h: EDGE_ZONE_H, onClick: () => setPlayerTarget(360, PATH_Y + PATH_H / 2) });
+  if (hubArea > 0) buttons.push({ x: 0, y: EDGE_ZONE_Y, w: EDGE_ZONE_W, h: EDGE_ZONE_H, onClick: () => setPlayerTarget(0, PATH_Y + PATH_H / 2) });
+}
 
 const HUB_MAX_AREA = 1; // raise when a new screen is added to the right
 function checkPathTransition() {
   if (player.y < PATH_Y || player.y > PATH_Y + PATH_H) return;
   let to = null;
-  if (player.x >= 342 && hubArea < HUB_MAX_AREA) to = hubArea + 1;
-  else if (player.x <= 18 && hubArea > 0) to = hubArea - 1;
+  if (player.x >= 326 && hubArea < HUB_MAX_AREA) to = hubArea + 1;
+  else if (player.x <= 34 && hubArea > 0) to = hubArea - 1;
   if (to === null) return;
-  const nx = to > hubArea ? 30 : 330;
+  const nx = to > hubArea ? 66 : 294; // land clear of the opposite edge's trigger
   hubArea = to;
   player.x = nx; player.tx = nx; player.ty = player.y;
 }
@@ -2129,6 +2141,7 @@ function renderHub() {
     if (hubArea === BOARD_POS.area && Math.hypot(player.x - BOARD_POS.x, player.y - BOARD_POS.base) < 90) {
       drawButton(BOARD_POS.x - 45, BOARD_POS.base - 128, 100, 26, 'Read board', () => { ensureQuestWeek(); boardOpen = true; }, '#5a3d22', 13);
     }
+    pushEdgeZones();
     renderBottomBar();
   }
 }
