@@ -129,7 +129,7 @@ function defaultSave() {
     relationshipStats: {
       teammates: 0, manager: 0, fans: 0, kit: 0
     },
-    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null, morale: 60, formLog: [], dayStart: null, contract: null, contractNeg: null, kit: { boots: 0, dur: 100, guards: 0 }, injury: null, targets: null, staff: {}, lastPlan: null,
+    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null, morale: 60, formLog: [], dayStart: null, contract: null, contractNeg: null, kit: { boots: 0, dur: 100, guards: 0 }, injury: null, targets: null, staff: {}, lastPlan: null, traitProgress: {}, drillLog: { week: -1, counts: {} }, injuryNews: null,
     perks: [],
     money: 100, sponsors: [], sponsorStrikes: {}, sponsorCooldown: {}, homeTier: 0, carTier: 0, moneyLog: [],
     buzz: 0,
@@ -225,9 +225,45 @@ function shortMoney(n) { n = Math.round(n); return n >= 1e6 ? '\u00a3' + (n / 1e
 function effStat(stat) {
   let v = (saveData.sportingStats && saveData.sportingStats[stat]) || 0;
   for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp && sp.boost[stat]) v += sp.boost[stat]; }
-  v += gearBoost(stat) + bootsBoost(stat) + planBoost(stat);
+  v += gearBoost(stat) + bootsBoost(stat) + planBoost(stat) + traitBoost(stat);
   return Math.min(100, Math.round(v * moraleMult() * injuryMult()));
 }
+// ---- Traits: earned by succeeding at an event type in matches, career-wide ----
+const TRAITS = {
+  finish:    { name: 'Poacher',            stat: 'shooting',  t: [12, 36], blurb: 'Score from chances' },
+  header:    { name: 'Aerial threat',      stat: 'heading',   t: [8, 24],  blurb: 'Win headers' },
+  pass:      { name: 'Playmaker',          stat: 'passing',   t: [12, 36], blurb: 'Complete passes' },
+  tackle:    { name: 'Rock at the back',   stat: 'strength',  t: [10, 30], blurb: 'Win tackles' },
+  intercept: { name: 'Reader of the game', stat: 'vision',    t: [10, 30], blurb: 'Make interceptions' },
+  freekick:  { name: 'Dead-ball ace', stat: 'setPieces', t: [6, 18], blurb: 'Score free kicks' }
+};
+function traitTier(type) { const n = (saveData.traitProgress || {})[type] || 0, t = TRAITS[type].t; return n >= t[1] ? 2 : n >= t[0] ? 1 : 0; }
+function traitBoost(stat) {
+  let b = 0;
+  for (const k in TRAITS) if (TRAITS[k].stat === stat) b += traitTier(k) * 3;
+  return b;
+}
+function traitCount(type, ok) {
+  saveData.traitProgress = saveData.traitProgress || {};
+  const before = traitTier(type);
+  saveData.traitProgress[type] = (saveData.traitProgress[type] || 0) + 1;
+  const after = traitTier(type);
+  if (after > before) {
+    const tr = TRAITS[type], txt = `Trait: ${tr.name} ${after === 2 ? 'II' : 'I'} (+${after * 3} ${SPORTING_STAT_LABELS[tr.stat]})`;
+    saveData.perkToast = { text: txt, until: Date.now() + 4500 };
+    if (matchState) { matchState.news = matchState.news || []; matchState.news.push(txt); }
+  }
+}
+// a short, honest reason for a miss
+function whyFailed(type, bad) {
+  if (bad) return 'Why: the timing was well off.';
+  const st = EVENT_STAT_MAP[type], v = effStat(st), b = leagueBaseline();
+  if (v < b - 2) return `Why: ${EVENT_STAT_LABEL[type]} ${v}, league level ${b}.`;
+  if (saveData.stamina < 50) return 'Why: tired legs, energy under 50.';
+  if (saveData.morale < 40) return 'Why: low morale hurt your touch.';
+  return 'Why: fine margins, just unlucky.';
+}
+function drawWhy(s, cx, y) { if (s && !s.success && s.why) uiTxt(s.why, cx, y, '12px monospace', '#e0b080', 'center'); }
 function sponsorOffers() {
   return SPONSORS.filter(sp => saveData.buzz >= sp.minBuzz && !(saveData.sponsors || []).includes(sp.id) && (saveData.sponsorCooldown[sp.id] || 0) <= saveData.week + saveData.season * 100);
 }
@@ -693,7 +729,7 @@ function loadSprite(name, src) {
   return img;
 }
 
-const SCENES = ['TITLE', 'CONTRACT', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS', 'MONEY', 'MINIGAME', 'TARGETS'];
+const SCENES = ['TITLE', 'CONTRACT', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS', 'MONEY', 'MINIGAME', 'TARGETS', 'INBOX'];
 let currentScene = 'TITLE';
 let buttons = [];
 
@@ -2026,6 +2062,7 @@ function renderHub() {
     if (!dialogue) renderBottomBar();
     return;
   }
+  if (!dialogue && !boardOpen && !pendingConfirm && !infoSheet && !tipsOpen && saveData.injuryNews && introStage() === 'done') { const n = saveData.injuryNews; saveData.injuryNews = null; saveGame(); openDialogue('agent', 'The Agent', [n]); }
   if (!dialogue && !boardOpen && !pendingConfirm && !infoSheet && !tipsOpen && saveData.missPending && introStage() === 'done') openMissing();
   else if (!dialogue && !boardOpen && !pendingConfirm && !infoSheet && !tipsOpen && saveData.encounterPending && introStage() === 'done') openEncounter();
 
@@ -2300,6 +2337,7 @@ function renderMenuPanel() {
   items.push({ label: 'My Stats', color: '#3d3d5c', onClick: () => { goToScene('STATS'); menuOpen = false; } });
   items.push({ label: 'Career Stats', color: '#3d3d5c', onClick: () => { goToScene('CAREER'); menuOpen = false; } });
   items.push({ label: 'League Table', color: '#3d3d5c', onClick: () => { goToScene('LEAGUE'); menuOpen = false; } });
+  { const n = inboxItems().filter(r => r.left <= 2).length; items.push({ label: 'Inbox' + (n ? ' (' + n + ')' : ''), color: n ? '#7a3b1d' : '#3d3d5c', onClick: () => { goToScene('INBOX'); menuOpen = false; } }); }
   items.push({ label: 'Season Targets', color: '#3d3d5c', onClick: () => { goToScene('TARGETS'); menuOpen = false; } });
   items.push({ label: 'Help and Tips', color: '#3d3d5c', onClick: () => { tipsOpen = true; tipsIdx = -1; menuOpen = false; } });
   // room for future settings-style entries here too (sound toggle, quit, etc.)
@@ -2593,8 +2631,28 @@ const DRILL_STAT_MAP = {
   weights: { main: 'strength', secondary: 'stamina' },
   freekick: { main: 'setPieces', secondary: 'shooting' }
 };
+function drillCount(type) { const l = saveData.drillLog; return l && l.week === saveData.week + saveData.season * 100 ? (l.counts[type] || 0) : 0; }
+function trainingInjury() {
+  if (isInjured() || saveData.stamina >= 60) return null;
+  const k = kitState();
+  const raw = 0.06 + (saveData.stamina < 40 ? 0.08 : 0);
+  const ch = raw * (1 - Math.min(0.35, fitnessLevel() * 0.005)) * (1 - GUARDS[k.guards].avoid) * (staffHas('physio') ? 0.9 : 1);
+  if (Math.random() >= ch) return null;
+  const pick = Math.random() < 0.7 ? INJURIES[0] : INJURIES[1];
+  const days = Math.max(1, Math.round(pick.days * (1 - Math.min(0.3, fitnessLevel() * 0.004)) * (staffHas('physio') ? 0.94 : 1)));
+  saveData.injury = { name: pick.name, days, cause: 'Training on tired legs raised the risk.' };
+  addMorale(-3);
+  saveData.injuryNews = `You pushed through that session on tired legs and picked up ${pick.name}. Out ${days} day${days > 1 ? 's' : ''}. Rest up before you train hard again.`;
+  return saveData.injury;
+}
 function applyDrillStatGain(drillType, performanceRatio) {
   const map = DRILL_STAT_MAP[drillType];
+  const wk = saveData.week + saveData.season * 100;
+  if (!saveData.drillLog || saveData.drillLog.week !== wk) saveData.drillLog = { week: wk, counts: {} };
+  saveData.drillLog.counts[drillType] = (saveData.drillLog.counts[drillType] || 0) + 1;
+  const rep3 = saveData.drillLog.counts[drillType] >= 3;
+  if (rep3) performanceRatio = performanceRatio * 0.5;
+  const hurt = trainingInjury();
   const ratio = Math.max(0, Math.min(1, performanceRatio));
   let mainGain = Math.max(1, Math.round(1 + ratio * 4));   // 1-5
   let secondaryGain = Math.max(1, Math.round(mainGain / 2)); // roughly half
@@ -2604,7 +2662,7 @@ function applyDrillStatGain(drillType, performanceRatio) {
   const staminaCost = 35;
   saveData.stamina = Math.max(0, saveData.stamina - staminaCost);
   saveGame();
-  return { mainLabel: SPORTING_STAT_LABELS[map.main], mainGain, secondaryLabel: SPORTING_STAT_LABELS[map.secondary], secondaryGain, staminaCost };
+  return { tired: rep3, hurt: !!hurt, mainLabel: SPORTING_STAT_LABELS[map.main], mainGain, secondaryLabel: SPORTING_STAT_LABELS[map.secondary], secondaryGain, staminaCost };
 }
 
 function pfGradeFor(seconds) {
@@ -3206,7 +3264,7 @@ function renderDrillSelect() {
   }
   if (saveData.stamina < 50 && saveData.staminaWarnStamp !== dayStamp() && !dialogue && trainingState === null) {
     saveData.staminaWarnStamp = dayStamp(); saveGame();
-    openDialogue('agent', 'The Agent', [`Stamina's at ${saveData.stamina}/100. Careful, each drill costs 35.`, "Don't wear yourself out. You'll need energy for the match and for the people around the club. A rest on a hub day tops you right back up."]);
+    openDialogue('agent', 'The Agent', [`Stamina's at ${saveData.stamina}/100. Careful, each drill costs 35.`, "Below 60 energy, every drill risks a knock, and doing the same drill three times in a week halves the gain. You'll need energy for the match and for the people around the club. A rest on a hub day tops you right back up."]);
   }
   ctx.fillStyle = '#233';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
@@ -3230,7 +3288,9 @@ function renderDrillSelect() {
     const map = DRILL_STAT_MAP[d.key];
     ctx.fillStyle = '#9ab';
     ctx.font = '10px monospace';
-    ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}`, canvas.width / 2, y + 30 + 7);
+    const dc = drillCount(d.key);
+    ctx.fillStyle = dc >= 2 ? '#f0a050' : '#9ab';
+    ctx.fillText(`${SPORTING_STAT_LABELS[map.main]} + ${SPORTING_STAT_LABELS[map.secondary]}` + (dc >= 2 ? '  (half gains)' : dc ? `  (x${dc} this week)` : ''), canvas.width / 2, y + 30 + 7);
   });
 
   drawButton(canvas.width / 2 - 100, 480, 95, 34, 'Back to Hub', () => goToScene('HUB'), '#5c2e2e', 10);
@@ -3881,7 +3941,10 @@ function matchCurrentBeat() {
 }
 
 function matchLogEvent(type, success, bad) {
-  matchState.eventLog.push({ type, success, bad: !success && !!bad });
+  const why = success ? null : whyFailed(type, !!bad);
+  matchState.eventLog.push({ type, success, bad: !success && !!bad, why });
+  if (why && matchState.eventSub) matchState.eventSub.why = why;
+  if (success && TRAITS[type]) traitCount(type, true);
   if (success && (type === 'finish' || type === 'freekick')) { matchState.homeScore++; recordGoal(); }
   // performance-based relationship nudges — small, matches the "play well/badly" idea directly
   const track = (type === 'pass' || type === 'intercept') ? 'teammates' : (type === 'header' || type === 'tackle') ? 'manager' : null;
@@ -4795,13 +4858,35 @@ function renderMoney() {
   drawButton(cx - 90, 592, 180, 36, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
 }
 
+let perksTab = 'perks';
+function renderTraits() {
+  ctx.fillStyle = '#16222f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  perksTabs();
+  uiTxt('Earned by doing it in matches. Career-wide.', canvas.width / 2, 118, '12px monospace', '#9fb0c0', 'center');
+  let y = 136;
+  for (const k in TRAITS) {
+    const tr = TRAITS[k], n = (saveData.traitProgress || {})[k] || 0, tier = traitTier(k);
+    const goal = tier >= 2 ? tr.t[1] : tr.t[tier];
+    uiBox(12, y, 336, 58, tier ? '#2a3d2a' : '#232a36', tier ? '#8ae08a' : '#555a66');
+    uiTxt(tr.name + (tier ? (tier === 2 ? ' II' : ' I') : ''), 20, y + 14, 'bold 13px monospace', tier ? '#ffd766' : '#c8c8d8');
+    uiTxt(tier ? `+${tier * 3} ${SPORTING_STAT_LABELS[tr.stat]}` : `${SPORTING_STAT_LABELS[tr.stat]} +3 at tier I`, 340, y + 14, '12px monospace', tier ? '#8ae08a' : '#9fb0c0', 'right');
+    uiTxt(tr.blurb + (tier >= 2 ? '. Maxed.' : `. ${Math.min(n, goal)}/${goal}`), 20, y + 32, '12px monospace', '#c8c8d8');
+    const pr = tier >= 2 ? 1 : n / goal;
+    uiBox(20, y + 44, 320, 6, 'rgba(0,0,0,0.5)', null); uiBox(20, y + 44, Math.round(320 * Math.min(1, pr)), 6, tier >= 2 ? '#3ea23e' : '#c9a227', null);
+    y += 64;
+  }
+  drawButton(canvas.width / 2 - 90, y + 6, 180, 36, 'Back to Stats', () => goToScene('STATS'), '#3d3d5c', 15);
+}
+function perksTabs() {
+  drawButton(60, 66, 116, 30, 'Perks', () => { perksTab = 'perks'; }, perksTab === 'perks' ? '#6b4f1d' : '#2c3442', 14);
+  drawButton(184, 66, 116, 30, 'Traits', () => { perksTab = 'traits'; }, perksTab === 'traits' ? '#6b4f1d' : '#2c3442', 14);
+}
 function renderPerks() {
+  if (perksTab === 'traits') { renderTraits(); return; }
   ctx.fillStyle = '#16222f';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
+  perksTabs();
   ctx.textAlign = 'center';
-  ctx.fillStyle = '#ffd766';
-  ctx.font = 'bold 18px monospace';
-  ctx.fillText('Perks', canvas.width / 2, 92);
   ctx.fillStyle = '#c8c8d8';
   ctx.font = '13px monospace';
   wrapAndDrawCentered('Earned by building relationships around the club. Each can be used once per match.', canvas.width / 2, 114, 320, 16);
@@ -5192,6 +5277,7 @@ function renderMatch() {
       ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a';
       ctx.font = 'bold 13px monospace';
       ctx.fillText(s.text, canvas.width / 2, 420);
+      drawWhy(s, canvas.width / 2, 436);
       drawButton(canvas.width / 2 - 90, 450, 180, 34, 'Continue', matchAdvanceBeat, '#2e3a5c');
     }
   } else if (beat.type === 'finish') {
@@ -5282,6 +5368,7 @@ function renderMatch() {
     else {
       ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a'; ctx.font = 'bold 12px monospace';
       wrapAndDrawCentered(s.text, cx, 506, 320, 15);
+      drawWhy(s, cx, 506 + 15 * wrapLines(s.text, 320, 'bold 12px monospace').length + 6);
       drawButton(cx - 90, 540, 180, 40, 'Continue', matchAdvanceBeat, '#2e3a5c');
     }
   } else if (beat.type === 'pass') {
@@ -5345,6 +5432,7 @@ function renderMatch() {
       ctx.fillStyle = s.success ? '#8ae08a' : '#e08a8a';
       ctx.font = 'bold 12px monospace';
       wrapAndDrawCentered(s.text, canvas.width / 2, 506, 320, 15);
+      drawWhy(s, canvas.width / 2, 506 + 15 * wrapLines(s.text, 320, 'bold 12px monospace').length + 6);
       drawButton(canvas.width / 2 - 90, 540, 180, 40, 'Continue', matchAdvanceBeat, '#2e3a5c');
     }
   }
@@ -5610,6 +5698,51 @@ function comingUp() {
   rows.push({ title: 'Season end and contract talks', sub: `${left} match${left === 1 ? '' : 'es'} to go, ${c.seasonsLeft} season${c.seasonsLeft === 1 ? '' : 's'} on your deal` });
   return rows;
 }
+// ---- Inbox: everything with a clock on it ----
+const GIVER_NAME = { manager: 'The Manager', teammate: 'Deano', fan: 'Sheila', kitman: 'Baz' };
+function inboxItems() {
+  const rows = [], rel = saveData.relationshipStats || {};
+  if (!saveData.introDone) return rows;
+  const abs = saveData.week * 7 + saveData.dayIndex, weekLeft = Math.max(1, 7 - saveData.dayIndex);
+  const active = saveData.quest && saveData.quest.id;
+  if (isInjured()) rows.push({ title: 'Injury', sub: saveData.injury.name.replace(/^a /, '').replace(/^./, c => c.toUpperCase()) + '. Back to full fitness.', left: saveData.injury.days, tag: 'days', col: '#ff7a7a' });
+  for (const g of QUEST_GIVERS) {
+    const id = saveData.weekQuest && saveData.weekQuest[g];
+    if (!id || !QUESTS[id] || id === active) continue;
+    rows.push({ title: GIVER_NAME[g] + ': ' + QUESTS[id].title, sub: 'A favour is waiting. Go and see them.', left: weekLeft, tag: 'left', col: '#8ac0ff' });
+  }
+  (saveData.boardJobs || []).forEach(j => { if (!j.taken && QUESTS[j.id]) rows.push({ title: 'Noticeboard: ' + QUESTS[j.id].title, sub: 'Job on the board at the club.', left: weekLeft, tag: 'left', col: '#8ac0ff' }); });
+  const who = { manager: 'manager', teammates: 'teammate', fans: 'fan', kit: 'kitman' };
+  for (const k of ['manager', 'teammates', 'fans', 'kit']) {
+    if (!saveData.introSteps[who[k]] || (rel[k] || 0) < 4 || (saveData.lastMet || {})[k] === undefined) continue;
+    const left = missGap() - (abs - saveData.lastMet[k]);
+    if (left <= 5) rows.push({ title: 'Do not forget ' + ({ manager: 'the Manager', teammates: 'the lads', fans: 'the fans', kit: 'Baz' })[k], sub: TRACK_NAME[k] + ' will drop if you stay away.', left: Math.max(0, left), tag: 'left', col: '#f0a050' });
+  }
+  const fx = currentFixture();
+  if (fx && saveData.dayIndex < 6) rows.push({ title: 'Match day vs ' + fx.opponent, sub: 'Saturday. Get your energy up.', left: 6 - saveData.dayIndex, tag: 'left', col: '#9fe09f' });
+  rows.sort((a, b) => a.left - b.left);
+  return rows;
+}
+function renderInbox() {
+  ctx.fillStyle = '#16222f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textBaseline = 'middle';
+  uiTxt('Inbox', canvas.width / 2, 86, 'bold 18px monospace', '#ffd766', 'center');
+  uiTxt('Things with a clock on them, soonest first.', canvas.width / 2, 108, '12px monospace', '#9fb0c0', 'center');
+  let y = 124;
+  const rows = inboxItems();
+  if (!rows.length) uiTxt('All clear. Nothing is waiting on you.', canvas.width / 2, y + 30, '13px monospace', '#c8c8d8', 'center');
+  for (const r of rows) {
+    if (y > 540) break;
+    const urgent = r.left <= 1;
+    uiBox(12, y, 336, 46, urgent ? '#3a2a22' : '#1d2733', urgent ? '#c9712a' : '#3d4a5a');
+    uiTxt(r.title, 20, y + 14, 'bold 12px monospace', '#e8eef5');
+    uiTxt(r.sub, 20, y + 31, '12px monospace', '#9fb0c0');
+    const t = r.left <= 0 ? 'today' : r.left + (r.left === 1 ? ' day' : ' days');
+    uiTxt(t, 340, y + 14, 'bold 12px monospace', r.col, 'right');
+    y += 52;
+  }
+  drawButton(canvas.width / 2 - 90, 596, 180, 32, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
+}
 function renderTargets() {
   ctx.fillStyle = '#16222f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.textBaseline = 'middle';
@@ -5764,6 +5897,8 @@ function renderMatchResult(m) {
     y += 4;
   }
   for (const n of (m.news || [])) { wrapLines(n, 312).forEach(ln => { uiTxt(ln, cx, y, '12px monospace', '#e0a060', 'center'); y += 15; }); y += 3; }
+  const firstWhy = (m.eventLog.find(e => !e.success && e.why) || {}).why;
+  if (firstWhy && y < 552) { uiTxt(firstWhy.replace('Why:', 'Biggest miss:'), cx, y, '12px monospace', '#e0b080', 'center'); y += 16; }
   if (m.missingTypes && m.missingTypes.length && y < 552) {
     const t = m.missingTypes[0];
     wrapLines(`No ${EVENT_STAT_LABEL[t].toLowerCase()} chances. Improve ${EVENT_STAT_LABEL[t]} in training for more.`, 312).forEach(ln => { uiTxt(ln, cx, y, '12px monospace', '#9fb0c0', 'center'); y += 15; });
@@ -5961,6 +6096,7 @@ function render() {
     case 'MONEY': renderMoney(); break;
     case 'MINIGAME': renderMini(); break;
     case 'TARGETS': renderTargets(); break;
+    case 'INBOX': renderInbox(); break;
   }
   if (saveData && saveData.seasonEnd && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('SEASONEND');
   else if (saveData && saveData.contractNeg && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('CONTRACT');
