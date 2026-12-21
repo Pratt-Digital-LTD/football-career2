@@ -129,7 +129,7 @@ function defaultSave() {
     relationshipStats: {
       teammates: 0, manager: 0, fans: 0, kit: 0
     },
-    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null, morale: 60, formLog: [], dayStart: null, contract: null, contractNeg: null, kit: { boots: 0, dur: 100, guards: 0 }, injury: null,
+    quest: null, arcs: {}, weekQuest: {}, questWeek: -1, boardJobs: [], questHistory: [], encounterPending: false, questsDone: 0, lastMet: {}, relSnap: {}, missPending: null, morale: 60, formLog: [], dayStart: null, contract: null, contractNeg: null, kit: { boots: 0, dur: 100, guards: 0 }, injury: null, targets: null,
     perks: [],
     money: 100, sponsors: [], sponsorStrikes: {}, sponsorCooldown: {}, homeTier: 0, carTier: 0, moneyLog: [],
     buzz: 0,
@@ -188,11 +188,18 @@ const CARS = [
 function fmtMoney(n) { return '\u00a3' + Math.round(n).toLocaleString('en-GB'); }
 function sponsorSlots() { return Math.min(3, saveData.level); }
 function sponsorFee(sp) { return Math.round(sp.fee * SPONSOR_FEE_MULT[Math.max(0, Math.min(3, saveData.level - 1))]); }
-function weeklyIncome() {
-  let inc = contractWage();
-  for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp) inc += sponsorFee(sp); }
-  return inc;
+// pay slip: wages and sponsor fees, less tax (rises with the division) and the Agent's cut
+const TAX_RATE = [0.10, 0.20, 0.30, 0.40];
+const AGENT_RATE = 0.08;
+function payslip() {
+  const wage = contractWage();
+  let sponsors = 0;
+  for (const id of saveData.sponsors || []) { const sp = SPONSORS.find(x => x.id === id); if (sp) sponsors += sponsorFee(sp); }
+  const gross = wage + sponsors, rate = TAX_RATE[Math.max(0, Math.min(3, saveData.level - 1))];
+  const tax = Math.round(gross * rate), agent = Math.round(gross * AGENT_RATE);
+  return { wage, sponsors, gross, rate, tax, agent, net: gross - tax - agent };
 }
+function weeklyIncome() { return payslip().net; }
 function weeklyCosts(home = saveData.homeTier, car = saveData.carTier) { return HOMES[home].weekly + CARS[car].weekly; }
 function dayHours() { return 8 + Math.min(3, HOMES[saveData.homeTier || 0].hours + CARS[saveData.carTier || 0].hours); }
 function restMult() { return 1 + HOMES[saveData.homeTier || 0].rest; }
@@ -228,13 +235,11 @@ function moneyNote(text) { saveData.moneyLog.unshift(text); saveData.moneyLog = 
 // the weekly pay run: wages and sponsor fees in, rent and running costs out
 function weeklyEconomy() {
   const lines = [];
-  const wage = contractWage();
-  let sponsorIn = 0;
-  for (const id of saveData.sponsors) { const sp = SPONSORS.find(x => x.id === id); if (sp) sponsorIn += sponsorFee(sp); }
+  const ps = payslip();
   const costs = weeklyCosts();
-  saveData.money += wage + sponsorIn - costs;
+  saveData.money += ps.net - costs;
   saveData.buzz += CARS[saveData.carTier].buzz;
-  lines.push(`Pay day: wages ${fmtMoney(wage)}` + (sponsorIn ? `, sponsors ${fmtMoney(sponsorIn)}` : '') + (costs ? `, bills -${fmtMoney(costs)}` : '') + `. Balance ${fmtMoney(saveData.money)}.`);
+  lines.push(`Pay day: wages ${fmtMoney(ps.wage)}` + (ps.sponsors ? `, sponsors ${fmtMoney(ps.sponsors)}` : '') + `. Tax -${fmtMoney(ps.tax)} and my ${Math.round(AGENT_RATE * 100)}% cut -${fmtMoney(ps.agent)}, so ${fmtMoney(ps.net)} take-home` + (costs ? `, bills -${fmtMoney(costs)}` : '') + `. Balance ${fmtMoney(saveData.money)}.`);
   // can't pay the bills: the car goes first, then the house
   while (saveData.money < 0 && (saveData.carTier > 0 || saveData.homeTier > 0)) {
     if (saveData.carTier > 0) { saveData.money += Math.round(CARS[saveData.carTier].price / 2); lines.push(`Bills unpaid: the ${CARS[saveData.carTier].name} was sold.`); saveData.carTier = 0; }
@@ -353,11 +358,13 @@ function resetSave() {
 }
 
 function recordGoal() {
+  if (matchState) matchState.myGoals = (matchState.myGoals || 0) + 1;
   saveData.seasonGoals++;
   saveData.clubGoals++;
   { const c = ensureContract(); if (c.goalBonus) saveData.money += c.goalBonus; }
 }
 function recordAssist() {
+  if (matchState) matchState.assists = (matchState.assists || 0) + 1;
   saveData.seasonAssists++;
   saveData.clubAssists++;
 }
@@ -685,7 +692,7 @@ function loadSprite(name, src) {
   return img;
 }
 
-const SCENES = ['TITLE', 'CONTRACT', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS', 'MONEY', 'MINIGAME'];
+const SCENES = ['TITLE', 'CONTRACT', 'HUB', 'TRAINING', 'MATCH', 'FREEKICK', 'STATS', 'CAREER', 'LEAGUE', 'SEASONEND', 'PERKS', 'MONEY', 'MINIGAME', 'TARGETS'];
 let currentScene = 'TITLE';
 let buttons = [];
 
@@ -711,7 +718,7 @@ canvas.addEventListener('click', (e) => {
       return;
     }
   }
-  if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !interiorZoneId && !boardOpen) {
+  if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !interiorZoneId && !boardOpen && !infoSheet && !tipsOpen) {
     if (questHubTap(x, y)) return;
     setPlayerTarget(x, y);
   }
@@ -2005,8 +2012,8 @@ function renderHub() {
     if (!dialogue) renderBottomBar();
     return;
   }
-  if (!dialogue && !boardOpen && !pendingConfirm && saveData.missPending && introStage() === 'done') openMissing();
-  else if (!dialogue && !boardOpen && !pendingConfirm && saveData.encounterPending && introStage() === 'done') openEncounter();
+  if (!dialogue && !boardOpen && !pendingConfirm && !infoSheet && !tipsOpen && saveData.missPending && introStage() === 'done') openMissing();
+  else if (!dialogue && !boardOpen && !pendingConfirm && !infoSheet && !tipsOpen && saveData.encounterPending && introStage() === 'done') openEncounter();
 
   // ---- ground: textured grass, then paths ----
   for (let ty = 0; ty < Math.ceil(canvas.height / 32); ty++) for (let tx = 0; tx < Math.ceil(canvas.width / 32); tx++) {
@@ -2278,6 +2285,8 @@ function renderMenuPanel() {
   items.push({ label: 'My Stats', color: '#3d3d5c', onClick: () => { goToScene('STATS'); menuOpen = false; } });
   items.push({ label: 'Career Stats', color: '#3d3d5c', onClick: () => { goToScene('CAREER'); menuOpen = false; } });
   items.push({ label: 'League Table', color: '#3d3d5c', onClick: () => { goToScene('LEAGUE'); menuOpen = false; } });
+  items.push({ label: 'Season Targets', color: '#3d3d5c', onClick: () => { goToScene('TARGETS'); menuOpen = false; } });
+  items.push({ label: 'Help and Tips', color: '#3d3d5c', onClick: () => { tipsOpen = true; tipsIdx = -1; menuOpen = false; } });
   // room for future settings-style entries here too (sound toggle, quit, etc.)
 
   const panelW = 170, itemH = 32, gap = 6;
@@ -3793,7 +3802,8 @@ function startMatch() {
     homeScore: 0, awayScore: 0,
     eventLog: [], missingTypes, opponentDiff,
     eventSub: null, // holds whatever sub-state the current inline event needs
-    perksUsed: {}, perkActive: null
+    perksUsed: {}, perkActive: null,
+    relStart: { ...saveData.relationshipStats }, formBefore: formValue(), moraleBefore: saveData.morale, myGoals: 0, assists: 0
   };
 }
 
@@ -3831,6 +3841,8 @@ function matchAdvanceBeat() {
     m.buzzGain = buzzGain;
     m.news = sponsorMatchReview(m);
     m.rating = matchRating(m);
+    m.potm = m.rating >= 7.8 || (m.myGoals || 0) >= 2 ? 'You' : m.homeScore < m.awayScore ? pickRand(['their number 10', 'their captain', 'their keeper']) : pickRand(['Deano', 'our keeper', 'the skipper', 'our left back']);
+    m.targetsHit = updateTargets(m);
     saveData.formLog = (saveData.formLog || []).concat(m.rating).slice(-5);
     m.moraleGain = (m.homeScore > m.awayScore ? 8 : m.homeScore === m.awayScore ? 2 : -6) + Math.round((m.rating - 6) * 1.5);
     addMorale(m.moraleGain);
@@ -4575,7 +4587,11 @@ function drawContractTab(y) {
   const rows = [['Weekly wage', fmtMoney(c.wage)], ['Goal bonus', fmtMoney(c.goalBonus) + ' each'], ['Signing bonus', fmtMoney(c.signing)], ['Seasons left', String(c.seasonsLeft)], ['Release clause', CLAUSE_NAME[c.release]]];
   rows.forEach((r, i) => { ctx.fillStyle = '#c8c8d8'; ctx.font = '13px monospace'; ctx.textAlign = 'left'; ctx.fillText(r[0], 22, y + 48 + i * 24); ctx.fillStyle = '#fff'; ctx.textAlign = 'right'; ctx.fillText(r[1], 338, y + 48 + i * 24); });
   ctx.textAlign = 'left'; ctx.fillStyle = '#8a9bb0'; ctx.font = '12px monospace';
-  wrapAndDraw('Contracts are renegotiated when they run out at season end. Good form, Buzz and a happy Manager raise what clubs offer.', 22, y + 176, 316, 13);
+  { const ps = payslip();
+    ctx.fillStyle = '#ffd766'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'left'; ctx.fillText('Take-home a week', 22, y + 176);
+    ctx.textAlign = 'right'; ctx.fillText(fmtMoney(ps.net), 338, y + 176);
+    ctx.textAlign = 'left'; ctx.fillStyle = '#8a9bb0'; ctx.font = '12px monospace';
+    wrapAndDraw(`Tax ${Math.round(ps.rate * 100)}% and the Agent's ${Math.round(AGENT_RATE * 100)}% come off wages and sponsors. Contracts are renegotiated at season end.`, 22, y + 196, 316, 13); }
 }
 // ---- Kit and injuries: boots wear out, shin guards cut injury risk, knocks keep you out of training ----
 const BOOTS = [
@@ -5031,31 +5047,9 @@ function renderMatch() {
   if (!hideHud) ctx.fillText(`${saveData.club}  |  ${matchVenue().layout === 'a' ? 'Home ground' : 'Away day'}`, canvas.width / 2, 92);
 
   if (!matchState) {
-    const status = getSelectionStatus();
-    const statusLabel = status === 'starting' ? 'Starting XI'
-      : status === 'bench' ? 'On the bench (on after ~60 mins)'
-      : 'Left out entirely (stamina too low)';
-    ctx.font = '13px monospace';
-    ctx.fillText(`Stamina: ${saveData.stamina}/100`, canvas.width / 2, 116);
-    wrapAndDrawCentered(`Selection: ${statusLabel}`, canvas.width / 2, 138, 320, 14);
-    const upcoming = currentFixture();
-    if (upcoming) {
-      ctx.fillStyle = '#e0c060';
-      ctx.fillText(`${upcoming.isPreseason ? 'Preseason friendly' : 'League'}: ${upcoming.home ? 'vs' : '@'} ${upcoming.opponent}`, canvas.width / 2, 158);
-    }
-
-    if (status === 'left_out') {
-      ctx.fillText('No involvement today — nothing to simulate.', canvas.width / 2, 176);
-      drawButton(canvas.width / 2 - 90, 220, 180, 32, 'Back to Hub', () => goToScene('HUB'));
-    } else if (saveData.matchPlayedThisWeek) {
-      ctx.fillStyle = '#e0c060';
-      wrapAndDrawCentered("You've already played this week's match.", canvas.width / 2, 190, 300, 14);
-      drawButton(canvas.width / 2 - 90, 220, 180, 32, 'Back to Hub', () => goToScene('HUB'));
-    } else {
-      drawButton(canvas.width / 2 - 90, 190, 180, 32, 'Play Match', startMatch, '#2e4d2e');
-      drawButton(canvas.width / 2 - 90, 230, 180, 30, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 10);
-    }
-    drawButton(canvas.width / 2 - 90, 400, 180, 30, 'Tutorial', () => openDialogue('agent', 'The Agent', MATCH_TUTORIAL_LINES), '#3d3d5c', 10);
+    renderMatchIntro();
+    drawButton(190, 602, 160, 30, 'Tutorial', () => openDialogue('agent', 'The Agent', MATCH_TUTORIAL_LINES), '#3d3d5c', 14);
+    if (getSelectionStatus() !== 'left_out' && !saveData.matchPlayedThisWeek) drawButton(10, 602, 170, 30, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 14);
     return;
   }
 
@@ -5067,59 +5061,7 @@ function renderMatch() {
   }
 
   if (m.finished) {
-    ctx.font = 'bold 15px monospace';
-    ctx.fillStyle = m.subbedOff ? '#e08a3a' : '#8ae08a';
-    ctx.fillText(m.subbedOff ? 'Subbed off — stamina ran out' : 'Full time!', canvas.width / 2, 175);
-    ctx.font = '13px monospace';
-    ctx.fillStyle = '#ccc';
-    let y = 200;
-    if (m.eventLog.length === 0) {
-      ctx.fillText('No real chances came your way this match.', canvas.width / 2, y);
-      y += 16;
-    }
-    for (const e of m.eventLog) {
-      const label = { header: 'Header', freekick: 'Free kick', finish: 'Finishing chance', pass: 'Pass', tackle: 'Tackle', intercept: 'Interception' }[e.type];
-      ctx.fillStyle = e.success ? '#8ae08a' : '#e08a8a';
-      ctx.fillText(`${label}: ${e.success ? 'won it' : 'missed it'}`, canvas.width / 2, y);
-      y += 16;
-    }
-    if (m.missingTypes && m.missingTypes.length > 0) {
-      y += 8;
-      ctx.fillStyle = '#e0c060';
-      ctx.font = '12px monospace';
-      for (const t of m.missingTypes.slice(0, 1)) {
-        wrapAndDrawCentered(`No ${EVENT_STAT_LABEL[t].toLowerCase()} chances — improve ${EVENT_STAT_LABEL[t]} in training for more.`, canvas.width / 2, y, 320, 12);
-        y += 24;
-      }
-    }
-    if (typeof m.rating === 'number') {
-      y += 6;
-      ctx.fillStyle = '#9ad0ff'; ctx.font = 'bold 14px monospace';
-      ctx.fillText(`Rating ${m.rating.toFixed(1)}  \u2022  Morale ${m.moraleGain >= 0 ? '+' : ''}${m.moraleGain}  \u2022  Form ${formValue()}`, canvas.width / 2, y);
-      y += 18;
-    }
-    if (m.injury) {
-      y += 4;
-      ctx.fillStyle = '#ff7a7a'; ctx.font = 'bold 13px monospace';
-      ctx.fillText(`Injury! ${m.injury.name}, out ${m.injury.days} day${m.injury.days > 1 ? 's' : ''}`, canvas.width / 2, y);
-      y += 16;
-      ctx.fillStyle = '#e0a0a0'; ctx.font = '12px monospace';
-      ctx.fillText(m.injury.days > 7 ? 'You will miss the next game.' : 'You should be back for the next game.', canvas.width / 2, y); y += 14;
-      if (m.injury.cause) { ctx.fillText(m.injury.cause, canvas.width / 2, y); y += 14; }
-      y += 4;
-    }
-    if (typeof m.buzzGain === 'number') {
-      y += 8;
-      ctx.fillStyle = '#ffd23f';
-      ctx.font = 'bold 14px monospace';
-      ctx.fillText(`Buzz +${m.buzzGain} (now ${saveData.buzz})`, canvas.width / 2, y);
-      y += 18;
-      if (m.news && m.news.length) {
-        ctx.fillStyle = '#e0a060'; ctx.font = '12px monospace';
-        for (const n of m.news) { wrapAndDrawCentered(n, canvas.width / 2, y + 6, 320, 14); y += 34; }
-      }
-    }
-    drawButton(canvas.width / 2 - 90, y + 16, 180, 32, 'Back to Hub', () => { matchState = null; goToScene('HUB'); }, '#3d3d5c');
+    renderMatchResult(m);
     return;
   }
 
@@ -5386,12 +5328,360 @@ function renderMatch() {
 }
 
 const STATUS_BAR_H = 62;
-const CHIP_HELP = {
-  stamina: ['Stamina is your energy. Drills, tasks and matches use it, and sleeping or resting brings it back.', 'A better home and a higher Stamina stat make you recover faster.'],
-  form: ['Form is how you have been playing: the average of your last three match ratings.', 'Good form brings you more chances in matches, and sponsors and scouts notice it.'],
-  morale: ['Morale is how you feel. Wins, good ratings, finished jobs and good sleep lift it. Losses, skipped days and neglected friends drag it down.', 'High morale boosts every stat by up to 6%. Low morale cuts them by the same.'],
-  money: ['Your balance. Wages and sponsors come in each week, and bills go out.', 'Open Money in the Menu to spend it.']
+// ---------- Batch A: pay slip, info sheets, tips, targets, match intro and result cards ----------
+function uiTxt(s, x, y, font, col, al) { ctx.font = font; ctx.fillStyle = col; ctx.textAlign = al || 'left'; ctx.textBaseline = 'middle'; ctx.fillText(s, x, y); }
+function uiBox(x, y, w, h, fill, stroke) { ctx.fillStyle = fill; ctx.fillRect(x, y, w, h); if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 1; ctx.strokeRect(x, y, w, h); } }
+function wrapLines(text, maxW, font) {
+  ctx.font = font || '12px monospace';
+  const words = String(text).split(' '), out = []; let line = '';
+  for (const w of words) { const t = line ? line + ' ' + w : w; if (ctx.measureText(t).width > maxW && line) { out.push(line); line = w; } else line = t; }
+  if (line) out.push(line);
+  return out;
+}
+function sinceText(now, then) {
+  if (then === undefined || then === null) return '';
+  const d = Math.round(now) - Math.round(then);
+  return d === 0 ? 'No change since yesterday' : `${d > 0 ? '+' : ''}${d} since yesterday`;
+}
+
+// ---- Stat info sheets: tap a chip at the top of the hub ----
+let infoSheet = null;
+const BAND_RED = '#c23838', BAND_AMB = '#c9a227', BAND_LIME = '#9acd32', BAND_GRN = '#3ea23e';
+const CHIP_INFO = {
+  stamina: { title: 'ENERGY', bands: [[0, 30, 'Spent', BAND_RED], [30, 50, 'Tired', BAND_AMB], [50, 80, 'Fine', BAND_LIME], [80, 101, 'Fresh', BAND_GRN]],
+    raises: ['Resting or sleeping', 'A better home', 'A higher Stamina stat'], lowers: ['Training drills', 'Jobs and hub tasks', 'Playing a match'],
+    note: 'Below 50 you start on the bench. Below 30 you are left out, and injury risk climbs.' },
+  form: { title: 'FORM', bands: [[0, 40, 'Poor', BAND_RED], [40, 65, 'Steady', BAND_AMB], [65, 101, 'Hot', BAND_GRN]],
+    raises: ['Good match ratings', 'Goals and assists', 'Winning your chances'], lowers: ['Missed chances', 'Defeats'],
+    note: 'Form is the average of your last three match ratings. Better form means more chances in a match.' },
+  morale: { title: 'MORALE', bands: [[0, 40, 'Low', BAND_RED], [40, 65, 'OK', BAND_AMB], [65, 101, 'High', BAND_GRN]],
+    raises: ['Wins and good ratings', 'Finished jobs and targets', 'A good night of sleep', 'A better home'], lowers: ['Defeats', 'Skipped matches and training', 'Exhaustion and an empty purse', 'Injuries and neglected friends'],
+    note: 'Morale lifts or cuts every stat by up to 6%.' },
+  money: { title: 'MONEY', raises: ['Wages and sponsors each week', 'Goal bonuses', 'Targets and jobs'], lowers: ['Tax and the Agent\u2019s cut', 'Bills for your home and car', 'Kit, boots and release fees'],
+    note: 'Open Money in the Menu to spend it.' }
 };
+function renderInfoSheet() {
+  const key = infoSheet, I = CHIP_INFO[key];
+  if (!I) { infoSheet = null; return; }
+  const ds = saveData.dayStart || {};
+  const val = key === 'stamina' ? saveData.stamina : key === 'form' ? formValue() : key === 'morale' ? (saveData.morale === undefined ? 60 : saveData.morale) : saveData.money;
+  const X = 12, W = 336, Y = 70, IN = W - 28;
+  const pass = (draw) => {
+    let y = Y + 26;
+    if (draw) uiTxt(I.title, X + 14, y, 'bold 14px monospace', '#ffd766');
+    y += 34;
+    if (draw) {
+      uiTxt(key === 'money' ? fmtMoney(val) : String(val), X + 14, y, 'bold 28px monospace', '#fff');
+      const s = sinceText(val, ds[key]), d = ds[key] === undefined || ds[key] === null ? 0 : Math.round(val) - Math.round(ds[key]);
+      if (s) uiTxt(s, X + W - 14, y + 2, '12px monospace', d > 0 ? '#5fd35f' : d < 0 ? '#e05a5a' : '#9fb0c0', 'right');
+    }
+    y += 26;
+    if (I.bands) {
+      const bx = X + 14, by = y + 8;
+      if (draw) {
+        let cur = I.bands[I.bands.length - 1];
+        for (const b of I.bands) if (val >= b[0] && val < b[1]) cur = b;
+        for (const b of I.bands) {
+          const x0 = bx + IN * b[0] / 100, x1 = bx + IN * Math.min(100, b[1]) / 100;
+          ctx.globalAlpha = b === cur ? 1 : 0.35; ctx.fillStyle = b[3]; ctx.fillRect(x0, by, x1 - x0 - 2, 14); ctx.globalAlpha = 1;
+          uiTxt(b[2], (x0 + x1) / 2, by + 28, b === cur ? 'bold 12px monospace' : '12px monospace', b === cur ? '#fff' : '#8a9bb0', 'center');
+          uiTxt(b[0] + '-' + Math.min(100, b[1] - (b[1] > 100 ? 1 : 0)), (x0 + x1) / 2, by + 43, '12px monospace', '#6f8094', 'center');
+        }
+        const mx = bx + IN * Math.max(0, Math.min(100, val)) / 100;
+        ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(mx, by - 1); ctx.lineTo(mx - 6, by - 10); ctx.lineTo(mx + 6, by - 10); ctx.closePath(); ctx.fill();
+      }
+      y += 76;
+    } else {
+      const ps = payslip(), costs = weeklyCosts();
+      const rows = [['Wage', fmtMoney(ps.wage), 0], ['Sponsors', fmtMoney(ps.sponsors), 0], [`Tax (${Math.round(ps.rate * 100)}%)`, '-' + fmtMoney(ps.tax), 1], [`Agent fee (${Math.round(AGENT_RATE * 100)}%)`, '-' + fmtMoney(ps.agent), 1], ['Take-home', fmtMoney(ps.net), 2], ['Bills (home, car)', '-' + fmtMoney(costs), 1], ['Net each week', fmtMoney(ps.net - costs), 2]];
+      rows.forEach((r, i) => {
+        if (draw) { uiTxt(r[0], X + 14, y + i * 20, r[2] === 2 ? 'bold 13px monospace' : '13px monospace', r[2] === 2 ? '#fff' : '#c8c8d8'); uiTxt(r[1], X + W - 14, y + i * 20, r[2] === 2 ? 'bold 13px monospace' : '13px monospace', r[2] === 1 ? '#e0a0a0' : r[2] === 2 ? '#ffd766' : '#fff', 'right'); }
+      });
+      y += rows.length * 20 + 8;
+    }
+    const list = (head, col, arr, sign) => {
+      if (draw) uiTxt(head, X + 14, y, 'bold 12px monospace', col);
+      y += 18;
+      for (const t of arr) { if (draw) uiTxt(sign + ' ' + t, X + 14, y, '12px monospace', '#d8e2ec'); y += 17; }
+      y += 6;
+    };
+    list('RAISES IT', '#5fd35f', I.raises, '+');
+    list('LOWERS IT', '#e05a5a', I.lowers, '-');
+    for (const ln of wrapLines(I.note, IN)) { if (draw) uiTxt(ln, X + 14, y, '12px monospace', '#9fb0c0'); y += 16; }
+    y += 10;
+    if (draw) drawButton(X + 88, y, W - 176, 34, 'Got it', () => { infoSheet = null; }, '#775f1a', 14);
+    y += 34 + 14;
+    return y - Y;
+  };
+  const H = pass(false);
+  ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  uiBox(X, Y, W, H, '#1c2735', '#8888aa');
+  pass(true);
+}
+
+// ---- Help and tips (reopen the beginner advice any time) ----
+let tipsOpen = false, tipsIdx = -1;
+const TIPS = [
+  ['Your day', 'You get 8 hours a day at the hub, more with a better home or car. Jobs, resting and the first drill of a training day all use hours. Skip Day moves on early and warns you before you miss a drill or a match.'],
+  ['Energy and rest', 'Energy drops with drills, jobs and matches. Rest or sleep to refill it. Below 50 you start on the bench, below 30 you are left out, and injury risk climbs.'],
+  ['Training', 'Training days are Tuesday and Thursday. Pick a drill to raise a stat. Your boots wear a little each time, and the best stats win you more chances on Saturday.'],
+  ['The match', 'Saturday is match day. Your stats against the division average set how many chances of each type you get. Tap in the green zone to win each one. Perks can be used once a match.'],
+  ['Morale and form', 'Morale is how you feel and lifts or cuts every stat by up to 6%. Form is your last three ratings and brings extra chances. Tap the chips at the top of the hub for the detail.'],
+  ['People and jobs', 'Visit the Manager, Deano, Sheila and Baz often or the relationship fades. Relationships unlock perks and gear. The noticeboard on screen 2 has three optional jobs each week.'],
+  ['Money and kit', 'Wages and sponsors come in each week, less tax and the Agent\u2019s 8% cut. Spend on a home, car, boots and shin guards in Money. Contracts are renegotiated at season end.'],
+  ['Injuries', 'Tired legs, worn boots and mistimed challenges raise injury risk. Strength, Stamina and shin guards cut it. A bad injury means missing games until you are fit.']
+];
+function agentIntroLines() {
+  const name = getPlayerName();
+  return [`Right ${name}, quick recap. You get 8 hours a day at the hub. Chatting, jobs, rest and the first drill all cost time.`,
+    'Keep an eye on Energy, Form, Morale and Money at the top. Tap any of them for the detail.',
+    'Training is Tuesday and Thursday, matches are Saturday. Skip Day moves time on and warns you before you miss either.',
+    'Look after the Manager, Deano, Sheila and Baz, and check the noticeboard for jobs. I am always on the AGENT button.'];
+}
+function renderTips() {
+  const X = 10, W = 340, Y = 70;
+  ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  let bodyLines = [];
+  if (tipsIdx >= 0) bodyLines = wrapLines(TIPS[tipsIdx][1], W - 36);
+  const H = 44 + TIPS.length * 34 + (tipsIdx >= 0 ? bodyLines.length * 16 + 16 : 0) + 8 + 36 + 6 + 36 + 14;
+  uiBox(X, Y, W, H, '#1c2735', '#8888aa');
+  uiTxt('HELP AND TIPS', X + 14, Y + 22, 'bold 15px monospace', '#ffd766');
+  let y = Y + 42;
+  TIPS.forEach((t, i) => {
+    drawButton(X + 10, y, W - 20, 30, (tipsIdx === i ? '\u25BE ' : '\u25B8 ') + t[0], () => { tipsIdx = tipsIdx === i ? -1 : i; }, tipsIdx === i ? '#6b4f1d' : '#2a3a4c', 14);
+    y += 34;
+    if (tipsIdx === i) {
+      uiBox(X + 10, y - 2, W - 20, bodyLines.length * 16 + 12, '#16222f', null);
+      bodyLines.forEach((ln, k) => uiTxt(ln, X + 18, y + 10 + k * 16, '12px monospace', '#d8e2ec'));
+      y += bodyLines.length * 16 + 16;
+    }
+  });
+  y += 4;
+  drawButton(X + 10, y, W - 20, 34, 'Replay the Agent intro', () => { tipsOpen = false; openDialogue('agent', 'The Agent', agentIntroLines()); }, '#553388', 14);
+  y += 40;
+  drawButton(X + 10, y, W - 20, 34, 'Close', () => { tipsOpen = false; tipsIdx = -1; }, '#5c2e2e', 14);
+}
+
+// ---- Season targets: goals to chase for a reward, plus what unlocks next ----
+function ensureTargets() {
+  if (!saveData.targets || saveData.targets.season !== saveData.season) saveData.targets = { season: saveData.season, played: 0, goals: 0, wins: 0, ratingSum: 0, ratingN: 0, done: {} };
+  return saveData.targets;
+}
+function targetDefs() {
+  const t = ensureTargets(), L = Math.max(0, Math.min(3, saveData.level - 1)), base = WAGE_BY_LEVEL[L];
+  const goalsN = [3, 5, 7, 9][L], winsN = [3, 4, 4, 5][L], rate = [6.2, 6.5, 6.8, 7.0][L];
+  const avg = t.ratingN ? t.ratingSum / t.ratingN : 0;
+  return [
+    { id: 'played', label: 'Play 9 matches', cur: t.played, goal: 9, text: `${t.played}/9`, reward: { money: base * 2, morale: 6 } },
+    { id: 'goals', label: `Score ${goalsN} goals`, cur: t.goals, goal: goalsN, text: `${t.goals}/${goalsN}`, reward: { money: base * 2, buzz: 8 } },
+    { id: 'wins', label: `Win ${winsN} matches`, cur: t.wins, goal: winsN, text: `${t.wins}/${winsN}`, reward: { money: base, fans: 3 } },
+    { id: 'rating', label: `Average rating ${rate.toFixed(1)}+`, cur: t.ratingN >= 5 ? avg : Math.min(t.ratingN, 5) / 5 * rate, goal: rate, text: t.ratingN ? `${avg.toFixed(2)} from ${t.ratingN}${t.ratingN < 5 ? ' (needs 5)' : ''}` : 'needs 5 matches', reward: { morale: 10, manager: 3 }, ok: t.ratingN >= 5 && avg >= rate }
+  ];
+}
+function targetRewardText(r) {
+  const p = [];
+  if (r.money) p.push(fmtMoney(r.money));
+  if (r.morale) p.push(`Morale +${r.morale}`);
+  if (r.buzz) p.push(`Buzz +${r.buzz}`);
+  if (r.fans) p.push(`Fans +${r.fans}`);
+  if (r.manager) p.push(`Manager +${r.manager}`);
+  return p.join(', ');
+}
+function updateTargets(m) {
+  const t = ensureTargets();
+  t.played++; t.goals += m.myGoals || 0; if (m.homeScore > m.awayScore) t.wins++;
+  if (typeof m.rating === 'number') { t.ratingSum += m.rating; t.ratingN++; }
+  const hit = [];
+  for (const d of targetDefs()) {
+    const done = d.id === 'rating' ? d.ok : d.cur >= d.goal;
+    if (!done || t.done[d.id]) continue;
+    t.done[d.id] = true;
+    const r = d.reward;
+    if (r.money) saveData.money += r.money;
+    if (r.morale) addMorale(r.morale);
+    if (r.buzz) saveData.buzz += r.buzz;
+    if (r.fans) addRel('fans', r.fans);
+    if (r.manager) addRel('manager', r.manager);
+    moneyNote(`Target hit: ${d.label}.`);
+    hit.push(`Target hit: ${d.label}. ${targetRewardText(r)}`);
+  }
+  return hit;
+}
+// things still locked, with how far off they are
+function comingUp() {
+  const rows = [], s = saveData, rel = s.relationshipStats || {};
+  // next story chapter
+  let best = null;
+  for (const id in ARCS) {
+    const a = ARCS[id], st = (s.arcs && s.arcs[id]) || { step: 0, next: 0 };
+    if (st.step >= a.steps.length) continue;
+    const ready = Math.max(a.start, st.next), wait = Math.max(0, ready - s.week);
+    if (!best || wait < best.wait) best = { wait, who: NPC_SHORT[a.giver], step: st.step + 1, of: a.steps.length };
+  }
+  if (best) rows.push({ title: `Story chapter ${best.step} of ${best.of} with ${best.who}`, sub: best.wait ? `Opens in ${best.wait} week${best.wait > 1 ? 's' : ''}` : 'Ready now: go and talk to them' });
+  // next perk
+  const perks = Object.keys(PERKS).filter(id => !(s.perks || []).includes(id)).map(id => PERKS[id]).sort((a, b) => (a.need - (rel[a.rel] || 0)) - (b.need - (rel[b.rel] || 0)));
+  if (perks[0]) { const p = perks[0]; rows.push({ title: `Perk: ${p.name}`, sub: `${TRACK_NAME[p.rel]} ${rel[p.rel] || 0} of ${p.need}`, cur: rel[p.rel] || 0, goal: p.need }); }
+  // next kit room gear
+  const g = GEAR.find(x => (rel.kit || 0) < x.need);
+  if (g) rows.push({ title: `Baz gear: ${g.name}`, sub: `Kit ${rel.kit || 0} of ${g.need}`, cur: rel.kit || 0, goal: g.need });
+  // next sponsor
+  const sp = SPONSORS.filter(x => !(s.sponsors || []).includes(x.id) && s.buzz < x.minBuzz).sort((a, b) => a.minBuzz - b.minBuzz)[0];
+  if (sp) rows.push({ title: `Sponsor: ${sp.name}`, sub: `Buzz ${s.buzz} of ${sp.minBuzz}`, cur: s.buzz, goal: sp.minBuzz });
+  // season end
+  const lg = getLeague(), left = lg.fixtures.length - lg.fixtureIndex, c = ensureContract();
+  rows.push({ title: 'Season end and contract talks', sub: `${left} match${left === 1 ? '' : 'es'} to go, ${c.seasonsLeft} season${c.seasonsLeft === 1 ? '' : 's'} on your deal` });
+  return rows;
+}
+function renderTargets() {
+  ctx.fillStyle = '#16222f'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.textBaseline = 'middle';
+  uiTxt('Season Targets', canvas.width / 2, 86, 'bold 18px monospace', '#ffd766', 'center');
+  uiTxt(`Season ${saveData.season}, Div ${5 - saveData.level}. Hit one for a reward.`, canvas.width / 2, 108, '12px monospace', '#9fb0c0', 'center');
+  let y = 124;
+  for (const d of targetDefs()) {
+    const done = ensureTargets().done[d.id];
+    uiBox(12, y, 336, 56, done ? '#2a3d2a' : '#232a36', done ? '#8ae08a' : '#555a66');
+    uiTxt(d.label, 20, y + 14, 'bold 13px monospace', done ? '#ffd766' : '#fff');
+    uiTxt(done ? 'Done' : d.text, 340, y + 14, '12px monospace', done ? '#8ae08a' : '#c8c8d8', 'right');
+    const p = done ? 1 : Math.max(0, Math.min(1, d.cur / d.goal));
+    uiBox(20, y + 26, 320, 6, 'rgba(0,0,0,0.5)', null); uiBox(20, y + 26, Math.round(320 * p), 6, done ? '#3ea23e' : '#c9a227', null);
+    uiTxt('Reward: ' + targetRewardText(d.reward), 20, y + 44, '12px monospace', '#c8a56a');
+    y += 62;
+  }
+  y += 4;
+  uiTxt('COMING UP', 12, y + 8, 'bold 13px monospace', '#ffd766');
+  y += 24;
+  for (const r of comingUp()) {
+    if (y > 552) break;
+    uiBox(12, y, 336, 38, '#1d2733', '#3d4a5a');
+    uiTxt(r.title, 20, y + 12, 'bold 12px monospace', '#e8eef5');
+    uiTxt(r.sub, 20, y + 28, '12px monospace', '#9fb0c0');
+    if (r.goal) { uiBox(250, y + 24, 90, 6, 'rgba(0,0,0,0.5)', null); uiBox(250, y + 24, Math.round(90 * Math.min(1, r.cur / r.goal)), 6, '#6f9fd8', null); }
+    y += 42;
+  }
+  drawButton(canvas.width / 2 - 90, 596, 180, 32, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
+}
+
+// ---- Match intro: who you are facing, and in what shape ----
+const WEATHER = ['Sunny', 'Overcast', 'Light rain', 'Windy', 'Heavy rain', 'Cold and bright'];
+function matchIntroInfo(fx) {
+  const h = nameHash((fx ? fx.opponent : 'x') + saveData.week + saveData.season);
+  const crowdBase = [180, 900, 6000, 38000][Math.max(0, Math.min(3, saveData.level - 1))];
+  const crowd = Math.round(crowdBase * (0.7 + (h % 60) / 100) * (1 + Math.min(0.3, saveData.buzz / 300)) / 10) * 10;
+  return { weather: WEATHER[h % WEATHER.length], crowd };
+}
+function yourLevel() { const ks = ['pace', 'stamina', 'passing', 'vision', 'heading', 'shooting', 'setPieces', 'strength']; return ks.reduce((a, k) => a + effStat(k), 0) / ks.length; }
+function renderMatchIntro() {
+  const status = getSelectionStatus(), fx = currentFixture(), cx = canvas.width / 2;
+  const opp = fx ? getLeague().teams.find(t => t.name === fx.opponent) : null;
+  const base = leagueBaseline(), oppStr = opp ? opp.strength : base, mine = yourLevel(), diff = oppStr - base;
+  const Y = 176;
+  uiBox(10, Y, 340, 418, 'rgba(14,22,34,0.94)', '#8888aa');
+  if (status === 'left_out') {
+    uiTxt('LEFT OUT', cx, Y + 30, 'bold 16px monospace', '#e08a3a', 'center');
+    uiTxt('Your energy is too low to be picked.', cx, Y + 58, '13px monospace', '#ccc', 'center');
+    uiTxt('Rest up before the next one.', cx, Y + 78, '13px monospace', '#ccc', 'center');
+    drawButton(cx - 90, Y + 110, 180, 36, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
+    return;
+  }
+  if (saveData.matchPlayedThisWeek) {
+    uiTxt('You have already played this week.', cx, Y + 40, '13px monospace', '#e0c060', 'center');
+    drawButton(cx - 90, Y + 70, 180, 36, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
+    return;
+  }
+  const lg = getLeague(), gameNo = fx && !fx.isPreseason ? lg.fixtureIndex - 3 + 1 : 0;
+  uiTxt(fx ? (fx.isPreseason ? 'PRESEASON FRIENDLY' : `LEAGUE, GAME ${gameNo} OF ${lg.fixtures.length - 3}`) : 'MATCH DAY', cx, Y + 18, 'bold 12px monospace', '#ffd766', 'center');
+  uiTxt(saveData.club, cx, Y + 44, 'bold 15px monospace', '#fff', 'center');
+  uiTxt(fx && fx.home ? 'at home to' : 'away at', cx, Y + 64, '12px monospace', '#9fb0c0', 'center');
+  uiTxt(fx ? fx.opponent : 'the opposition', cx, Y + 84, 'bold 15px monospace', '#fff', 'center');
+  // strength bars with the division average marked
+  const bx = 118, bw = 200;
+  const bar = (label, v, col, yy) => {
+    uiTxt(label, 20, yy + 7, '12px monospace', '#c8c8d8');
+    uiBox(bx, yy, bw, 14, '#0c121a', '#555');
+    uiBox(bx, yy, Math.round(bw * Math.min(1, v / 100)), 14, col, null);
+    uiTxt(String(Math.round(v)), bx + bw + 8, yy + 7, '12px monospace', '#fff');
+  };
+  bar('Them', oppStr, diff > 8 ? '#c23838' : diff < -8 ? '#3ea23e' : '#c9a227', Y + 108);
+  bar('You', mine, mine >= oppStr ? '#3ea23e' : '#6f9fd8', Y + 130);
+  const mk = bx + bw * Math.min(100, base) / 100;
+  ctx.strokeStyle = '#ffd23f'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(mk, Y + 104); ctx.lineTo(mk, Y + 148); ctx.stroke();
+  uiTxt('Yellow line is the division average', cx, Y + 160, '12px monospace', '#8a9bb0', 'center');
+  const verdict = diff < -8 ? 'Weaker than most. A chance to shine.' : diff < 8 ? 'Evenly matched.' : diff < 18 ? 'A tough side. Chances will be harder to come by.' : 'Among the best in the league. Expect a battle.';
+  wrapLines(verdict, 310, 'bold 12px monospace').forEach((ln, i) => uiTxt(ln, cx, Y + 182 + i * 15, 'bold 12px monospace', diff > 8 ? '#e0a060' : '#8ae08a', 'center'));
+  const info = matchIntroInfo(fx), k = kitState();
+  const role = status === 'starting' ? 'Starting XI, 90 minutes' : 'On the bench, about 30 minutes';
+  const rows = [['Role', role], ['Energy', `${saveData.stamina}/100`], ['Boots', k.boots > 0 ? `${BOOTS[k.boots].name}, ${k.dur}% left` : 'Worn boots'], ['Weather', info.weather], ['Crowd', `about ${info.crowd.toLocaleString('en-GB')}`], ['Form / Morale', `${formValue()} / ${saveData.morale}`]];
+  rows.forEach((r, i) => { uiTxt(r[0], 22, Y + 224 + i * 20, '13px monospace', '#9fb0c0'); uiTxt(r[1], 338, Y + 224 + i * 20, 'bold 13px monospace', '#fff', 'right'); });
+  const tips = [];
+  if (status === 'bench') tips.push('Low energy: you will only get a short run-out.');
+  if (k.boots > 0 && k.dur < 25) tips.push('Your boots are nearly gone. Resole or replace them.');
+  if (saveData.stamina < 30) tips.push('Very tired. Injury risk is up.');
+  if (tips.length) wrapLines(tips[0], 310).forEach((ln, i) => uiTxt(ln, cx, Y + 346 + i * 15, '12px monospace', '#e0a060', 'center'));
+  drawButton(cx - 100, Y + 372, 200, 38, 'Kick off', startMatch, '#2e4d2e', 16);
+}
+function renderMatchResult(m) {
+  const cx = canvas.width / 2, X = 12, W = 336;
+  uiBox(X, 70, W, 520, '#141f2c', '#8888aa');
+  const won = m.homeScore > m.awayScore, draw = m.homeScore === m.awayScore;
+  const col = won ? '#8ae08a' : draw ? '#e0c060' : '#e08a8a';
+  uiTxt(m.subbedOff ? 'SUBBED OFF, ENERGY RAN OUT' : 'FULL TIME', cx, 88, 'bold 12px monospace', m.subbedOff ? '#e08a3a' : '#9fb0c0', 'center');
+  uiTxt(`${saveData.club} ${m.homeScore}-${m.awayScore} ${m.opponentName || 'Opposition'}`, cx, 112, 'bold 15px monospace', '#fff', 'center');
+  uiTxt(won ? 'WIN' : draw ? 'DRAW' : 'DEFEAT', cx, 134, 'bold 14px monospace', col, 'center');
+  // player of the match
+  const you = m.potm === 'You';
+  uiBox(X + 10, 150, W - 20, 40, you ? '#3d3414' : '#1d2733', you ? '#ffd766' : '#3d4a5a');
+  uiTxt('PLAYER OF THE MATCH', X + 20, 162, '12px monospace', '#9fb0c0');
+  uiTxt(you ? 'You' : m.potm, X + 20, 179, 'bold 13px monospace', you ? '#ffd766' : '#fff');
+  if (typeof m.rating === 'number') {
+    uiTxt('Your rating', X + 20, 208, '13px monospace', '#c8c8d8');
+    uiTxt(m.rating.toFixed(1), X + W - 20, 208, 'bold 18px monospace', m.rating >= 7.5 ? '#8ae08a' : m.rating >= 6 ? '#ffd766' : '#e08a8a', 'right');
+    uiBox(X + 20, 222, W - 40, 6, 'rgba(0,0,0,0.5)', null); uiBox(X + 20, 222, Math.round((W - 40) * m.rating / 10), 6, m.rating >= 7.5 ? '#3ea23e' : m.rating >= 6 ? '#c9a227' : '#c23838', null);
+    // form, morale, buzz chips
+    const dForm = formValue() - (m.formBefore === undefined ? formValue() : m.formBefore), dMor = saveData.morale - (m.moraleBefore === undefined ? saveData.morale : m.moraleBefore);
+    const chip = (i, label, value, delta) => {
+      const x = X + 10 + i * 108;
+      uiBox(x, 238, 100, 44, '#1d2733', '#3d4a5a');
+      uiTxt(label, x + 8, 251, '12px monospace', '#9fb0c0');
+      uiTxt(value, x + 8, 270, 'bold 14px monospace', '#fff');
+      uiTxt(delta === 0 ? '' : (delta > 0 ? '\u25B2 +' : '\u25BC ') + delta, x + 92, 270, '12px monospace', delta > 0 ? '#5fd35f' : '#e05a5a', 'right');
+    };
+    chip(0, 'FORM', String(formValue()), dForm);
+    chip(1, 'MORALE', String(saveData.morale), dMor);
+    chip(2, 'BUZZ', String(saveData.buzz), m.buzzGain || 0);
+  }
+  const wonN = m.eventLog.filter(e => e.success).length;
+  uiTxt(`Goals ${m.myGoals || 0}   Assists ${m.assists || 0}   Chances won ${wonN}/${m.eventLog.length}`, cx, 304, 'bold 12px monospace', '#d8e2ec', 'center');
+  const label = { header: 'Header', freekick: 'Free kick', finish: 'Finish', pass: 'Pass', tackle: 'Tackle', intercept: 'Intercept' };
+  let y = 326;
+  if (!m.eventLog.length) { uiTxt('No real chances came your way.', cx, y, '12px monospace', '#9fb0c0', 'center'); y += 20; }
+  m.eventLog.slice(0, 12).forEach((e, i) => {
+    const x = X + 10 + (i % 3) * 108, yy = y + Math.floor(i / 3) * 22;
+    uiBox(x, yy - 9, 100, 19, e.success ? '#1f3a24' : '#3a2222', e.success ? '#3ea23e' : '#a33');
+    uiTxt((e.success ? '\u2713 ' : '\u2717 ') + label[e.type], x + 6, yy, '12px monospace', e.success ? '#8ae08a' : '#e08a8a');
+  });
+  y += Math.max(1, Math.ceil(Math.min(12, m.eventLog.length) / 3)) * 22 + 8;
+  // relationships
+  const r0 = m.relStart || {}, r1 = saveData.relationshipStats, rp = [];
+  for (const k of ['teammates', 'manager', 'fans']) { const d = (r1[k] || 0) - (r0[k] || 0); if (d) rp.push(`${TRACK_NAME[k]} ${d > 0 ? '+' : ''}${d}`); }
+  uiTxt('Relationships: ' + (rp.length ? rp.join('   ') : 'no change'), cx, y, '12px monospace', '#c8c8d8', 'center');
+  y += 22;
+  for (const t of (m.targetsHit || [])) { wrapLines(t, 312, 'bold 12px monospace').forEach(ln => { uiTxt(ln, cx, y, 'bold 12px monospace', '#ffd766', 'center'); y += 15; }); y += 3; }
+  if (m.injury) {
+    uiTxt(`Injury! ${m.injury.name}, out ${m.injury.days} day${m.injury.days > 1 ? 's' : ''}`, cx, y, 'bold 13px monospace', '#ff7a7a', 'center'); y += 16;
+    uiTxt(m.injury.days > 7 ? 'You will miss the next game.' : 'You should be back for the next game.', cx, y, '12px monospace', '#e0a0a0', 'center'); y += 15;
+    if (m.injury.cause) { uiTxt(m.injury.cause, cx, y, '12px monospace', '#e0a0a0', 'center'); y += 15; }
+    y += 4;
+  }
+  for (const n of (m.news || [])) { wrapLines(n, 312).forEach(ln => { uiTxt(ln, cx, y, '12px monospace', '#e0a060', 'center'); y += 15; }); y += 3; }
+  if (m.missingTypes && m.missingTypes.length && y < 552) {
+    const t = m.missingTypes[0];
+    wrapLines(`No ${EVENT_STAT_LABEL[t].toLowerCase()} chances. Improve ${EVENT_STAT_LABEL[t]} in training for more.`, 312).forEach(ln => { uiTxt(ln, cx, y, '12px monospace', '#9fb0c0', 'center'); y += 15; });
+  }
+  drawButton(cx - 90, 598, 180, 34, 'Back to Hub', () => { matchState = null; goToScene('HUB'); }, '#3d3d5c', 15);
+}
+
 function statChip(x, w, key, label, valueText, pct, color, delta) {
   ctx.fillStyle = 'rgba(255,255,255,0.10)'; ctx.fillRect(x, 32, w, 27);
   ctx.fillStyle = color; ctx.fillRect(x, 32, 3, 27);
@@ -5401,7 +5691,7 @@ function statChip(x, w, key, label, valueText, pct, color, delta) {
   if (delta) { ctx.fillStyle = delta > 0 ? '#5fd35f' : '#e05a5a'; ctx.font = '12px monospace'; ctx.textAlign = 'right'; ctx.fillText(delta > 0 ? '\u25B2' : '\u25BC', x + w - 4, 41); ctx.textAlign = 'left'; }
   ctx.fillStyle = 'rgba(0,0,0,0.5)'; ctx.fillRect(x + 6, 52, w - 10, 4);
   if (pct !== null) { ctx.fillStyle = color; ctx.fillRect(x + 6, 52, Math.round((w - 10) * Math.max(0, Math.min(1, pct))), 4); }
-  buttons.push({ x, y: 32, w, h: 27, onClick: () => { if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !boardOpen) openDialogue('agent', 'The Agent', CHIP_HELP[key]); } });
+  buttons.push({ x, y: 32, w, h: 27, onClick: () => { if (currentScene === 'HUB' && !dialogue && !pendingConfirm && !boardOpen && !tipsOpen) infoSheet = key; } });
 }
 function levelColour(p) { return p > 0.6 ? '#3ea23e' : p > 0.3 ? '#c9a227' : '#c23838'; }
 function renderStatusBar() {
@@ -5581,6 +5871,7 @@ function render() {
     case 'PERKS': renderPerks(); break;
     case 'MONEY': renderMoney(); break;
     case 'MINIGAME': renderMini(); break;
+    case 'TARGETS': renderTargets(); break;
   }
   if (saveData && saveData.seasonEnd && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('SEASONEND');
   else if (saveData && saveData.contractNeg && currentScene === 'HUB' && !dialogue && !interiorZoneId) goToScene('CONTRACT');
@@ -5608,6 +5899,12 @@ function render() {
   } else if (boardOpen && currentScene === 'HUB') {
     buttons = [];
     renderBoard();
+  } else if (infoSheet && currentScene === 'HUB') {
+    buttons = [];
+    renderInfoSheet();
+  } else if (tipsOpen && currentScene === 'HUB') {
+    buttons = [];
+    renderTips();
   }
 
   requestAnimationFrame(render);
