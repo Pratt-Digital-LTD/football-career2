@@ -55,7 +55,7 @@
 
 <script>
 /* =========================================================
-   FOOTBALL CAREER — STEPS 1 & 2
+   FOOTBALL CAREER, STEPS 1 & 2
    Framework, save system, standard debug layer, and the
    real hub (zones, NPCs, dialogue engine, the Agent).
 
@@ -135,8 +135,8 @@ function defaultSave() {
     buzz: 0,
     seasonGoals: 0, seasonAssists: 0,
     clubGoals: 0, clubAssists: 0, // running totals at the current club
-    clubHistory: [], // past clubs: [{club, goals, assists}] — filled in whenever a transfer happens
-    seasonHistory: [], // past seasons: [{season, goals, assists}] — filled in whenever a season ends
+    clubHistory: [], // past clubs: [{club, goals, assists}], filled in whenever a transfer happens
+    seasonHistory: [], // past seasons: [{season, goals, assists}], filled in whenever a season ends
     league: null, // generated lazily on first access via getLeague()
     matchPlayedThisWeek: false,
     trainedStamp: -1,
@@ -405,7 +405,7 @@ function recordAssist() {
   saveData.seasonAssists++;
   saveData.clubAssists++;
 }
-// archives the current season's totals and starts a fresh one — not yet wired to
+// archives the current season's totals and starts a fresh one, not yet wired to
 // an actual trigger since season-end/promotion isn't built, but ready for when it is
 function archiveSeason() {
   saveData.seasonHistory.push({ season: saveData.season, goals: saveData.seasonGoals, assists: saveData.seasonAssists });
@@ -506,7 +506,7 @@ function getPlayerName() {
   return (saveData.playerName && saveData.playerName.trim()) || 'You';
 }
 // regular verb, 3rd person when a real name is set ("Sam finds"), 2nd person when
-// falling back to "You" ("You find") — covers the common find/keep/recycle-style cases
+// falling back to "You" ("You find"), covers the common find/keep/recycle-style cases
 function pconj(verb) {
   return saveData.playerName && saveData.playerName.trim() ? verb : verb.replace(/s$/, '');
 }
@@ -647,13 +647,18 @@ function artImg(src) { const i = new Image(); i.src = src; return i; }
 const ART_DIR = { up: 'north', left: 'west', down: 'south', right: 'east' };
 const ART_FOLDER = { player: 'player', manager: 'npc', deano: 'npc', sheila: 'npc', baz: 'npc' };
 const CH = {};
+// characters with a real walk cycle (art/sprites/walk-NAME-DIR-N.png); everyone else just bobs
+const WALK_CHARS = new Set(['player', 'fan1', 'fan2', 'fan3', 'fan4', 'fan5', 'fan6', 'mate1', 'mate2', 'opp2']);
+// story NPCs breathe while standing still (art/npc/breathe-NAME-DIR-N.png, 4 frames)
+const BREATH_CHARS = new Set(['manager', 'deano', 'sheila', 'baz']);
 function artChar(name) {
   if (CH[name]) return CH[name];
   const folder = ART_FOLDER[name] || 'sprites';
-  const c = { name, hasWalk: name === 'player', idle: {}, walk: {} };
+  const c = { name, hasWalk: WALK_CHARS.has(name), hasBreath: BREATH_CHARS.has(name), idle: {}, walk: {}, breathe: {} };
   for (const d of ['south', 'east', 'north', 'west']) {
     c.idle[d] = artImg(name === 'player' ? `art/player/idle-${d}.png` : `art/${folder}/${name}-${d}.png`);
-    if (c.hasWalk) { c.walk[d] = []; for (let i = 0; i < 6; i++) c.walk[d].push(artImg(`art/player/walk-${d}-${i}.png`)); }
+    if (c.hasBreath) { c.breathe[d] = []; for (let i = 0; i < 4; i++) c.breathe[d].push(artImg(`art/npc/breathe-${name}-${d}-${i}.png`)); }
+    if (c.hasWalk) { c.walk[d] = []; for (let i = 0; i < 6; i++) c.walk[d].push(artImg(name === 'player' ? `art/player/walk-${d}-${i}.png` : `art/sprites/walk-${name}-${d}-${i}.png`)); }
   }
   CH[name] = c;
   return c;
@@ -668,8 +673,10 @@ function drawChImg(im, x, y, w, h) {
 }
 function chFrame(name, dir, frame) {
   const c = artChar(name), d = ART_DIR[dir] || dir;
-  const im = (c.hasWalk && frame > 0) ? c.walk[d][(frame - 1) % 6] : c.idle[d];
-  return imgOk(im) ? im : null;
+  let im = (c.hasWalk && frame > 0) ? c.walk[d][(frame - 1) % 6] : c.idle[d];
+  if (c.hasBreath && frame === 0) { const b = c.breathe[d][Math.floor(performance.now() / 280) % 4]; if (imgOk(b)) im = b; }
+  if (imgOk(im)) return im;
+  return imgOk(c.idle[d]) ? c.idle[d] : null;
 }
 // LPC-compatible 576x768 sheet (9 cols x 12 rows of 64px cells, walk rows 8-11) built from the new
 // art at 2x, so older draw calls that sample sheet cells keep working.
@@ -850,7 +857,7 @@ const HUB_DOORS = { left: { x: 110, by: 64 }, right: { x: 244, by: 262 } }; // s
 function pathLabel() {
   return hubArea === 0 ? "Path to Fan Zone & Kit Room \u25BC" : "Path to Manager's Office & Training Pitch \u25B2";
 }
-// A bold, unmissable arrow on the path strip — points right on screen 1
+// A bold, unmissable arrow on the path strip, points right on screen 1
 // (toward Fan Zone/Kit Room), left on screen 2 (back toward Manager's/Training).
 function drawPathArrow(pointRight) {
   const cy = PATH_Y + PATH_H / 2;
@@ -989,7 +996,7 @@ function checkIntroComplete() {
 }
 
 const CLOSING_LINES = {
-  manager: "Good stuff. That's noted — see you out on the grass.",
+  manager: "Good stuff. That's noted, see you out on the grass.",
   teammate: "Cheers for that, appreciate it.",
   fan: "Brilliant! The fans are going to adore you."
 };
@@ -1016,13 +1023,13 @@ function resolveTask() {
 const NPC_DISPLAY_NAME = { manager: 'The Manager', teammate: 'Deano', fan: 'Sheila', kitman: 'Baz' };
 const TRACK_NPC = { manager: 'manager', teammates: 'teammate', fans: 'fan' };
 
-// Weekly task pools — one of these is "live" per track at a time. Completing a
+// Weekly task pools, one of these is "live" per track at a time. Completing a
 // task immediately offers a fresh one; anything never engaged with gets swapped
 // for a different one at the next week boundary (but can be picked again later).
 const TASK_POOLS = {
   manager: [
     { id: 'sponsors', hours: 2, staminaDelta: -6, relGain: 3, type: 'choice',
-      lines: ["The gaffer wants you to spend twenty minutes with a club sponsor at training — look interested."],
+      lines: ["The gaffer wants you to spend twenty minutes with a club sponsor at training, look interested."],
       choices: ['Ask about their business', 'Talk football, keep it light'],
       closingLine: "Good stuff, they were made up with that. Appreciate you doing it." },
     { id: 'tactics', hours: 2, staminaDelta: -5, relGain: 2, type: 'choice',
@@ -1043,10 +1050,10 @@ const TASK_POOLS = {
   ],
   teammates: [
     { id: 'movehouse', hours: 2, staminaDelta: -12, relGain: 3, type: 'acceptFetch',
-      lines: ["One of the lads is moving house this weekend — could use a hand. A box went missing on the way, mind having a look?"],
+      lines: ["One of the lads is moving house this weekend, could use a hand. A box went missing on the way, mind having a look?"],
       npcId: 'teammate', itemName: 'the missing box', foundLine: "Legend. That had all his boots in it too." },
     { id: 'fiveaside', hours: 2, staminaDelta: -10, relGain: 2, type: 'quiz',
-      lines: ["Quick five-a-side before training winds down — you in?"],
+      lines: ["Quick five-a-side before training winds down, you in?"],
       question: 'Pick a side.', options: ['Reds', 'Blues', "Whoever's short a player"],
       closingLine: "Good game, that. Same again next time." },
     { id: 'newsigning', hours: 2, staminaDelta: -4, relGain: 3, type: 'choice',
@@ -1068,7 +1075,7 @@ const TASK_POOLS = {
       question: "Shirts, or the kid at the front's programme first?", options: ['Shirts first', "Kid's programme first", "Whatever's quickest"],
       closingLine: "Everyone got sorted, they were buzzing. Nice one." },
     { id: 'tour', hours: 2, staminaDelta: -8, relGain: 3, type: 'acceptFetch',
-      lines: ["Giving a stadium tour to some junior fans today — one of them's wandered off, mind finding them?"],
+      lines: ["Giving a stadium tour to some junior fans today, one of them's wandered off, mind finding them?"],
       npcId: 'fan', itemName: 'the wandered-off junior fan', foundLine: "There you are! Panic over. Cheers for that." },
     { id: 'school', hours: 2, staminaDelta: -5, relGain: 3, type: 'choice',
       lines: ["Local school asked if you'd come talk to the kids."],
@@ -1079,7 +1086,7 @@ const TASK_POOLS = {
       choices: ['Answer honestly, even the tough ones', 'Keep answers safe and short'],
       closingLine: "Good session, the fans appreciated you showing up for it." },
     { id: 'funrun', hours: 2, staminaDelta: -10, relGain: 3, type: 'quiz',
-      lines: ["Club's charity fun-run is on — fans love seeing players there."],
+      lines: ["Club's charity fun-run is on, fans love seeing players there."],
       question: 'How do you pace it?', options: ['Go out fast', 'Steady the whole way', 'Save it for a sprint finish'],
       closingLine: "Great turnout, brilliant seeing you out there with everyone." }
   ]
@@ -1103,7 +1110,7 @@ function markTaskEngaged(track) {
   saveData.taskStarted[track] = true;
   saveGame();
 }
-// called at the start of each new week — anything never engaged with this
+// called at the start of each new week, anything never engaged with this
 // past week gets swapped for a different task; anything in progress (a fetch
 // quest you accepted but haven't found yet) is left alone
 function weeklyTaskRefresh() {
@@ -1116,12 +1123,12 @@ function weeklyTaskRefresh() {
 }
 
 const MANAGER_LINES = [
-  "Right, you must be the new signing. I'm the Manager here — some call me Gaffer, most just call me boss.",
+  "Right, you must be the new signing. I'm the Manager here, some call me Gaffer, most just call me boss.",
   "I run a tight ship. Turn up, work hard, and we'll get along fine.",
   "Before you get carried away with the fancy stuff, I want you understanding how we set up. Fancy a look at the tactics board with me?"
 ];
 const TEAMMATE_LINES = [
-  "Alright, new lad! Name's Deano — been here longer than the goalposts.",
+  "Alright, new lad! Name's Deano, been here longer than the goalposts.",
   "Don't mind the Gaffer, bark's worse than his bite. Mostly.",
   "Listen, I can't find my lucky boot anywhere. Could you have a look around the ground for me?"
 ];
@@ -1130,7 +1137,7 @@ const FAN_LINES = [
   "The fans'll love you if you learn a few names early doors."
 ];
 const KITMAN_LINES = [
-  "Oh, it's you. Baz — kit man, groundskeeper, and unofficial therapist round here.",
+  "Oh, it's you. Baz, kit man, groundskeeper, and unofficial therapist round here.",
   "Numbers on these shirts are a right state. Fancy telling me which one looks odd?",
   "...Nah, don't worry about it, I'll sort it. Just wanted to see if you were paying attention."
 ];
@@ -1176,7 +1183,7 @@ function lookAround(zoneId) {
     saveData.activeFetch.found = true;
     saveGame();
     const npcName = NPC_DISPLAY_NAME[saveData.activeFetch.npcId] || 'them';
-    msg = `Found it — ${saveData.activeFetch.itemName}! Best take it back to ${npcName}.`;
+    msg = `Found it, ${saveData.activeFetch.itemName}! Best take it back to ${npcName}.`;
   } else {
     msg = ZONE_FLAVOR[zoneId] || 'Nothing much to see here.';
   }
@@ -1256,7 +1263,7 @@ function talkTo(id) {
     } else {
       openDialogue('fan', 'Sheila', FAN_LINES, {
         taskDef: { type: 'quiz', hours: 2, staminaDelta: -8, track: 'fans', relGain: 2, introStep: 'fan',
-          question: 'Quick one — which end do the singing section sit in?',
+          question: 'Quick one, which end do the singing section sit in?',
           options: ['North End', 'South End', 'Car Park'] }
       });
     }
@@ -1273,20 +1280,20 @@ function getAgentLines() {
   const s = saveData.introSteps;
   const name = getPlayerName();
   if (!s.manager) {
-    return [`Alright ${name}, I'm your Agent — I handle the deals so you can focus on the football.`, "I'll always be down here in the corner if you need me, just tap AGENT any time.", "First things first: go find the Manager, he's in the office on this first screen."];
+    return [`Alright ${name}, I'm your Agent, I handle the deals so you can focus on the football.`, "I'll always be down here in the corner if you need me, just tap AGENT any time.", "First things first: go find the Manager, he's in the office on this first screen."];
   }
   if (!s.teammate) {
     return [
-      "Good stuff. Before you dash off — quick word on how your week actually works.",
-      "You've got 8 hours a day for hub stuff — chatting, tasks, resting. It all costs time, and once it's spent, it's gone till tomorrow.",
+      "Good stuff. Before you dash off, quick word on how your week actually works.",
+      "You've got 8 hours a day for hub stuff, chatting, tasks, resting. It all costs time, and once it's spent, it's gone till tomorrow.",
       "Keep an eye on your Stamina too. Training and matches drain it, and some tasks do as well. Let it run too low and you risk being left out of the squad or subbed off mid-match, so rest when you need to.",
-      "Right, lecture over. Get yourself over to the Training Pitch next — right next door, same screen."
+      "Right, lecture over. Get yourself over to the Training Pitch next, right next door, same screen."
     ];
   }
-  if (!s.fan) return ["Nice. Head down the path at the bottom to the next part of the grounds — the Fan Zone's waiting for you there."];
+  if (!s.fan) return ["Nice. Head down the path at the bottom to the next part of the grounds, the Fan Zone's waiting for you there."];
   return [
-    "That's everyone — Manager, Deano, and Sheila all met. There's a kit man knocking about too if you fancy it, no pressure.",
-    "Keep visiting them regularly though — relationships fade if you neglect them, and each one usually has a fresh task waiting when you stop by.",
+    "That's everyone, Manager, Deano, and Sheila all met. There's a kit man knocking about too if you fancy it, no pressure.",
+    "Keep visiting them regularly though, relationships fade if you neglect them, and each one usually has a fresh task waiting when you stop by.",
     "From here you can move time on with Skip Day (top right). It will warn you before you miss a training day or a match, so you won't lose one by accident.",
     "Your first training session will be waiting on the next drill day. I'm always just a tap away on that AGENT button if you need me."
   ];
@@ -2090,9 +2097,9 @@ function renderHub() {
     saveData.agentTrainingExplained = true;
     saveGame();
     openDialogue('agent', 'The Agent', [
-      "Training day — these land on Tuesdays and Thursdays, and today's one.",
+      "Training day, these land on Tuesdays and Thursdays, and today's one.",
       "Head to the Training Pitch and pick a drill. Do well and it bumps your sporting stats, but it costs stamina too, so don't just grind the same one all day.",
-      "Running low on stamina? You can Rest on a hub day to top it back up — but that costs you the time you'd otherwise spend on relationship tasks, so it's a real trade-off, not a free option.",
+      "Running low on stamina? You can Rest on a hub day to top it back up, but that costs you the time you'd otherwise spend on relationship tasks, so it's a real trade-off, not a free option.",
       "Check My Stats and Relations from the Menu any time you want to see where you stand and decide what's actually worth doing next.",
       "Use Skip Day (top right) to move through the week once you're done here."
     ]);
@@ -2100,7 +2107,7 @@ function renderHub() {
     saveData.agentLeagueExplained = true;
     saveGame();
     openDialogue('agent', 'The Agent', [
-      "One more thing before you crack on — your season.",
+      "One more thing before you crack on, your season.",
       "Three preseason friendlies first, low stakes, just to bed things in. Then a proper 10-game league season, everyone home and away.",
       "Check Fixtures from the Menu to see what's coming up, and League Table to see how everyone's getting on.",
       "Finish top and you're champions, promoted with the trophy. Finish bottom once you're clear of the lowest division and you go down instead.",
@@ -2189,8 +2196,9 @@ function renderHub() {
     sprites.push({ y: ny, im: chFrame(name, dir, 0), x: nx });
   }
   for (const w of (hubWanderers[hubArea] || [])) {
-    const bob = w.moving ? -Math.abs(Math.sin(w.t * 9)) * 3 : 0;
-    sprites.push({ y: w.y, im: chFrame(w.name, w.dir, 0), x: w.x, dy: bob });
+    const walks = WALK_CHARS.has(w.name);
+    const bob = w.moving && !walks ? -Math.abs(Math.sin(w.t * 9)) * 3 : 0;
+    sprites.push({ y: w.y, im: chFrame(w.name, w.dir, w.moving && walks ? 1 + (Math.floor(w.t * 8) % 6) : 0), x: w.x, dy: bob });
   }
   const moving = Math.hypot(player.tx - player.x, player.ty - player.y) > 2;
   sprites.push({ y: player.y, im: chFrame('player', player.facing, moving ? 1 + (player.animFrame % 6) : 0), x: player.x });
@@ -2274,8 +2282,8 @@ function renderFurniture(zoneId) {
 
 // A small, simple room: just the NPC and a couple of buttons, no walking around needed.
 const WALL_BAND_H = 170;
-// A drawn football pitch for the Training Pitch room — mown stripes, touchline,
-// halfway line and centre circle — cheaper and more on-theme than a floor tile.
+// A drawn football pitch for the Training Pitch room, mown stripes, touchline,
+// halfway line and centre circle, cheaper and more on-theme than a floor tile.
 function drawPitchFloor() {
   const stripeH = 34;
   for (let y = 0, i = 0; y < canvas.height; y += stripeH, i++) {
@@ -2327,7 +2335,7 @@ function renderInterior(zoneId) {
   }
 }
 
-// ---------- Bottom bar: Menu / Relationships / Agent — always visible in the hub ----------
+// ---------- Bottom bar: Menu / Relationships / Agent, always visible in the hub ----------
 let menuOpen = false;
 
 function renderBottomBar() {
@@ -2351,7 +2359,7 @@ function renderMenuPanel() {
       onClick: () => {
         menuOpen = false;
         if (dayType !== 'training') {
-          openDialogue('agent', 'The Agent', ["Training only happens on Tuesdays and Thursdays — not today.", "Use Skip Day to move through the week until you reach one."]);
+          openDialogue('agent', 'The Agent', ["Training only happens on Tuesdays and Thursdays, not today.", "Use Skip Day to move through the week until you reach one."]);
         } else {
           goToScene('TRAINING');
         }
@@ -2360,7 +2368,7 @@ function renderMenuPanel() {
       onClick: () => {
         menuOpen = false;
         if (dayType !== 'match') {
-          openDialogue('agent', 'The Agent', ["Matches only happen on Saturdays — not today.", "Use Skip Day to move through the week until you reach one."]);
+          openDialogue('agent', 'The Agent', ["Matches only happen on Saturdays, not today.", "Use Skip Day to move through the week until you reach one."]);
         } else {
           enterMatch();
         }
@@ -2613,7 +2621,7 @@ const PF_VIEW_TOP = 108, PF_VIEW_H = 432; // sits below the global status bar/de
 const PF_BALL_SPEED = 560;
 const PF_PASS_BALL_SPEED = 460;
 const PF_PASS_TOLERANCE = 22;  // vertical alignment window (px), checked when the ball arrives at the target
-// Sprint Drill grading thresholds (seconds) — measured against effective time,
+// Sprint Drill grading thresholds (seconds), measured against effective time,
 // which includes a 2s penalty per coin missed (see updateSprintDrill)
 const PF_GOLD_TIME = 9, PF_SILVER_TIME = 14;
 const PF_COIN_MISS_PENALTY = 2;
@@ -2645,7 +2653,7 @@ function taBall(cx, cy, d) {
   }
 }
 // Uses the actual player sprite (same one from the hub) rather than a different
-// character — LPC's left/right walk rows are drawn in side profile, which is
+// character, LPC's left/right walk rows are drawn in side profile, which is
 // exactly what a side-scrolling platformer needs, so no separate art required.
 
 function buildLevel1() {
@@ -2735,7 +2743,7 @@ function newPlatformerRun() {
   };
 }
 
-// Ground plus optional floating platforms — used by the shoot/pass drills so
+// Ground plus optional floating platforms, used by the shoot/pass drills so
 // targets can sit at different heights and actually require some platforming.
 function buildFlatLevel(widthTiles, platforms = []) {
   const solid = new Set();
@@ -2747,7 +2755,7 @@ function buildFlatLevel(widthTiles, platforms = []) {
 function buildShootLevel() {
   const platforms = [{ x: 14, y: 7, w: 3 }, { x: 22, y: 5, w: 3 }];
   const level = buildFlatLevel(34, platforms);
-  // target.y is the surface (ground or platform) it's standing on — matches how
+  // target.y is the surface (ground or platform) it's standing on, matches how
   // solid tiles are anchored, so ball-height and target-height line up naturally
   level.targets = [
     { x: 6 * PF_TILE, y: 10 * PF_TILE, hit: false },
@@ -2807,7 +2815,7 @@ function newPassRun() {
   };
 }
 
-// Balls drop from the sky as you approach each station — jump to meet one at
+// Balls drop from the sky as you approach each station, jump to meet one at
 // the right height and it counts as a header; let it reach the ground and it's a miss.
 const PF_HEAD_TRIGGER_RANGE = 75;
 const PF_HEAD_START_Y = 2 * PF_TILE;
@@ -2815,7 +2823,7 @@ const PF_HEAD_FALL_SPEED = 165;
 const PF_HEAD_TOLERANCE = 26;
 const PF_HEAD_BOUNCE_V = -620, PF_HEAD_BOUNCE_GRAVITY = 900, PF_HEAD_BOUNCE_TIME = 0.7;
 
-// Fitness drill — auto-scrolling reaction test. No left/right: the level
+// Fitness drill, auto-scrolling reaction test. No left/right: the level
 // scrolls under you at an increasing pace and you just jump/duck in time.
 const PF_FIT_PLAYER_SCREEN_X = 70;
 const PF_FIT_START_SPEED = 150, PF_FIT_MAX_SPEED = 210, PF_FIT_ACCEL = 3;
@@ -2882,7 +2890,7 @@ function newFitnessRun() {
 let trainingState = null;
 
 // touch/hold state for the left/right run buttons. JUMP also gets handled directly
-// here now — the standard click-based button waits for touchEND (finger lift),
+// here now, the standard click-based button waits for touchEND (finger lift),
 // which made jumping feel laggy and prone to getting swallowed. Handling it on
 // the initial press instead makes it fire the instant you tap.
 let pfHeld = { left: false, right: false, duck: false };
@@ -2900,7 +2908,7 @@ function pfInJumpZone(x, y) {
 function pfInSecondActionZone(x, y) {
   return y >= PF_VIEW_TOP + PF_VIEW_H + 14 && x >= 256 && x <= 352;
 }
-// duck is a hold, like left/right — fitness drill only, occupies the same
+// duck is a hold, like left/right, fitness drill only, occupies the same
 // row where left/right normally sit since that drill doesn't use them
 function pfInDuckZone(x, y) {
   return y >= PF_VIEW_TOP + PF_VIEW_H + 14 && x >= 8 && x <= 170;
@@ -2931,7 +2939,7 @@ function pfPointerHandler(e, isStart) {
   const rect = canvas.getBoundingClientRect();
   const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
   const points = e.touches ? Array.from(e.touches) : (e.buttons ? [e] : []);
-  // only swallow the touch if it's on a control zone we handle ourselves —
+  // only swallow the touch if it's on a control zone we handle ourselves.
   // anything else (like the Leave button) still needs its native click to fire
   let onOurControls = false;
   for (const p of points) {
@@ -2950,7 +2958,7 @@ canvas.addEventListener('mousedown', (e) => pfPointerHandler(e, true));
 canvas.addEventListener('mousemove', (e) => pfPointerHandler(e, false));
 canvas.addEventListener('mouseup', () => { if (currentScene === 'TRAINING') { pfHeld.left = false; pfHeld.right = false; pfHeld.duck = false; } });
 
-// Free Kick's TAKE button is just as timing-critical as JUMP was — same fix,
+// Free Kick's TAKE button is just as timing-critical as JUMP was, same fix,
 // respond on press rather than waiting for the deferred click-on-release.
 function fkInTakeZone(x, y) {
   return x >= canvas.width / 2 - 80 && x <= canvas.width / 2 + 80 && y >= 514 && y <= 560;
@@ -2968,7 +2976,7 @@ function fkPointerHandler(e) {
 canvas.addEventListener('touchstart', fkPointerHandler, { passive: false });
 canvas.addEventListener('mousedown', fkPointerHandler);
 
-// Match's inline events (header/finish/pass) are just as timing-critical —
+// Match's inline events (header/finish/pass) are just as timing-critical.
 // same instant-press fix, same reason: waiting for the deferred click event
 // meant the meter kept moving between what you saw and what actually got scored.
 function matchInActionZone(x, y) {
@@ -3004,7 +3012,7 @@ function matchPointerHandler(e) {
 canvas.addEventListener('touchstart', matchPointerHandler, { passive: false });
 canvas.addEventListener('mousedown', matchPointerHandler);
 
-// dispatches the drill-specific action button (SHOOT/PASS) — jump is now always separate
+// dispatches the drill-specific action button (SHOOT/PASS), jump is now always separate
 function pfDoAction() {
   if (!trainingState || trainingState.complete) return;
   if (trainingState.drillType === 'shoot') pfShoot();
@@ -3057,7 +3065,7 @@ function updateTraining(dt) {
 
   if (pfHeld.left) { p.vx = -PF_MOVE_SPEED; p.facing = 'left'; }
   else if (pfHeld.right) { p.vx = PF_MOVE_SPEED; p.facing = 'right'; }
-  else if (t.drillType === 'fitness') { p.vx = PF_MOVE_SPEED; } // world scrolls, not the player — but still needs to animate as if running
+  else if (t.drillType === 'fitness') { p.vx = PF_MOVE_SPEED; } // world scrolls, not the player, but still needs to animate as if running
   else p.vx = 0;
 
   p.vy += PF_GRAVITY * dt;
@@ -3086,7 +3094,7 @@ function updateTraining(dt) {
     p.animFrame = 0;
   }
 
-  // camera follows player, clamped to level bounds — fitness manages its own
+  // camera follows player, clamped to level bounds, fitness manages its own
   // auto-scrolling camera instead, so it's skipped here entirely
   if (t.drillType !== 'fitness') {
     const levelPxW = level.widthTiles * PF_TILE;
@@ -3138,7 +3146,7 @@ function updateShootDrill(dt) {
     const prevX = ball.x;
     ball.x += ball.vx * dt;
     // check the whole path the ball covered this frame, not just its instantaneous
-    // position — at 560px/s a single slow frame can otherwise skip clean over a target
+    // position, at 560px/s a single slow frame can otherwise skip clean over a target
     const lo = Math.min(prevX, ball.x), hi = Math.max(prevX, ball.x);
     for (const target of level.targets) {
       if (target.hit) continue;
@@ -3149,7 +3157,7 @@ function updateShootDrill(dt) {
         break;
       }
     }
-    // missed everything — ball runs off the level, comes back to the boot
+    // missed everything, ball runs off the level, comes back to the boot
     if (!ball.attached && (ball.x < -PF_TILE || ball.x > level.widthTiles * PF_TILE + PF_TILE)) {
       ball.attached = true;
       t.misses = (t.misses || 0) + 1;
@@ -3224,7 +3232,7 @@ function updateHeadingDrill(dt) {
 
       // header contact: must be airborne, roughly under the ball, and close enough vertically
       // headY approximates where the head actually is on the much-bigger visual
-      // sprite, not the small collision hitbox — that mismatch was why the ball
+      // sprite, not the small collision hitbox, that mismatch was why the ball
       // only registered a hit well after visually passing the head
       const headY = p.y + PF_PLAYER_H - PF_DRAW_H + 18;
       if (!p.onGround && Math.abs(headX - s.x) < PF_HEAD_TOLERANCE && Math.abs(headY - s.ballY) < PF_HEAD_TOLERANCE) {
@@ -3289,16 +3297,16 @@ function updateFitnessDrill(dt) {
 }
 
 const DRILL_TUTORIAL_LINES = [
-  "This is the Training Pitch. Each drill trains a main stat and a smaller secondary stat — you'll see both listed under the drill's name below.",
+  "This is the Training Pitch. Each drill trains a main stat and a smaller secondary stat, you'll see both listed under the drill's name below.",
   "How well you actually perform in the drill decides how much you gain, a clean run banks more than a scrappy one, so it's worth taking seriously, not just clicking through.",
-  "Sprint Drill — Pace, plus a bit of Stamina. Run, jump the gaps, grab the coins.",
-  "Shooting Drill — Shooting, plus Vision. Aim and power against a keeper.",
-  "Passing Drill — Passing, plus Vision. Lead the ball to a moving target.",
-  "Heading Drill — Heading, plus Strength. Time your jump to meet the ball.",
-  "Weights — Strength, plus Stamina. Bench press: tap LIFT as the marker hits the green. Later reps get harder.",
-  "Fitness Drill — Stamina, plus Pace. An endurance run, jump and duck to survive as long as you can.",
-  "Free Kick Drill — Set Pieces, plus Shooting. Aim, power, and curve it past a wall.",
-  "Pick whichever's weakest if you're chasing the league average, or whatever you fancy — it's your career."
+  "Sprint Drill, Pace, plus a bit of Stamina. Run, jump the gaps, grab the coins.",
+  "Shooting Drill, Shooting, plus Vision. Aim and power against a keeper.",
+  "Passing Drill, Passing, plus Vision. Lead the ball to a moving target.",
+  "Heading Drill, Heading, plus Strength. Time your jump to meet the ball.",
+  "Weights, Strength, plus Stamina. Bench press: tap LIFT as the marker hits the green. Later reps get harder.",
+  "Fitness Drill, Stamina, plus Pace. An endurance run, jump and duck to survive as long as you can.",
+  "Free Kick Drill, Set Pieces, plus Shooting. Aim, power, and curve it past a wall.",
+  "Pick whichever's weakest if you're chasing the league average, or whatever you fancy, it's your career."
 ];
 
 function renderDrillSelect() {
@@ -3539,13 +3547,13 @@ function renderTraining() {
         }
       }
     }
-    // the ball itself — sits at the boot until PASS is tapped, then actually travels
+    // the ball itself, sits at the boot until PASS is tapped, then actually travels
     taBall(t.ball.x, t.ball.y, 18);
   }
 
   if (t.drillType === 'heading') {
     for (const s of level.stations) {
-      // goal marker — purely a visual cue for where you're aiming, near the top
+      // goal marker, purely a visual cue for where you're aiming, near the top
       taDraw('goalsmall', s.x, PF_HEAD_START_Y - 12, 64, 48);
 
       if (s.triggered && !s.resolved) {
@@ -3570,7 +3578,7 @@ function renderTraining() {
           ctx.fillRect(ob.x - PF_FIT_JUMP_OBSTACLE_W / 2, groundY - hh, PF_FIT_JUMP_OBSTACLE_W, hh);
         }
       } else {
-        // duck bar — a beam you must stay under, drawn hanging down from the top
+        // duck bar, a beam you must stay under, drawn hanging down from the top
         const barBottom = PF_FIT_DUCK_BAR_Y + 10;
         for (const dx of [-20, 20]) {
           for (let cy = barBottom - 26; cy > -12; cy -= 12) taDraw('chain', ob.x + dx, cy + 12, 12, 12);
@@ -3580,10 +3588,10 @@ function renderTraining() {
     }
   }
 
-  // player — reuses the actual player sprite from the hub; LPC's left/right walk
+  // player, reuses the actual player sprite from the hub; LPC's left/right walk
   // rows are drawn in side profile, which is exactly what this view needs
   const p = t.player;
-  // fitness's duck has no dedicated sprite — fake a crouch by squashing the
+  // fitness's duck has no dedicated sprite, fake a crouch by squashing the
   // existing frame vertically, anchored at the feet, rather than risk pulling
   // the wrong pose off the sheet (bitten by that before)
   const isDucking = t.drillType === 'fitness' && pfHeld.duck && p.onGround;
@@ -3605,7 +3613,7 @@ function renderTraining() {
   ctx.restore();
   ctx.lineWidth = 1;
 
-  // HUD strip — sits below the global status bar, not overlapping it
+  // HUD strip, sits below the global status bar, not overlapping it
   ctx.fillStyle = 'rgba(0,0,0,0.5)';
   ctx.fillRect(0, PF_VIEW_TOP - 40, canvas.width, 40);
   ctx.fillStyle = '#fff';
@@ -3635,7 +3643,7 @@ function renderTraining() {
     ctx.fillText(t.feedback.text, canvas.width / 2, PF_VIEW_TOP + 40);
   }
 
-  // on-screen controls — fitness has no left/right (auto-scrolling) and uses
+  // on-screen controls, fitness has no left/right (auto-scrolling) and uses
   // a hold-to-duck button in that space instead; every other drill keeps
   // left/right/jump, plus a drill-specific action button for shoot/pass
   if (t.drillType === 'fitness') {
@@ -3673,7 +3681,7 @@ function renderTraining() {
     else if (t.drillType === 'shoot') summary = `Targets hit: ${t.hits}/${t.level.targets.length} (misses: ${t.misses || 0})`;
     else if (t.drillType === 'pass') summary = `Successful passes: ${t.successes}/${t.level.targets.length}`;
     else if (t.drillType === 'heading') summary = `Headers: ${t.headers}/${t.level.stations.length} (misses: ${t.misses || 0})`;
-    else if (t.drillType === 'fitness') summary = `Survived ${t.elapsed.toFixed(1)}s — cleared ${t.cleared}/${t.level.obstacles.length} obstacles`;
+    else if (t.drillType === 'fitness') summary = `Survived ${t.elapsed.toFixed(1)}s, cleared ${t.cleared}/${t.level.obstacles.length} obstacles`;
     ctx.fillText(summary, canvas.width / 2, canvas.height / 2 - 20);
 
     if (t.drillType === 'sprint' && t.finishSeconds != null) {
@@ -3681,7 +3689,7 @@ function renderTraining() {
       const missed = t.level.coins.length - t.coinsCollected;
       ctx.font = 'bold 14px monospace';
       ctx.fillStyle = g.color;
-      ctx.fillText(`${g.grade} — ${t.finishSeconds.toFixed(1)}s`, canvas.width / 2, canvas.height / 2 + 2);
+      ctx.fillText(`${g.grade}, ${t.finishSeconds.toFixed(1)}s`, canvas.width / 2, canvas.height / 2 + 2);
       ctx.font = '9px monospace';
       ctx.fillStyle = '#aaa';
       const penaltyNote = missed > 0 ? `(${t.rawSeconds.toFixed(1)}s + ${missed}×${PF_COIN_MISS_PENALTY}s missed-coin penalty)` : `(no coins missed)`;
@@ -3718,10 +3726,10 @@ const MATCH_SIM_TEXTS = [
   "The manager barks instructions from the touchline, eyes on {name}."
 ];
 
-// A "handful" of interactive moments per match — one of each type, order shuffled.
+// A "handful" of interactive moments per match, one of each type, order shuffled.
 // Kept fixed-probability for now (Phase 1); Phase 2 will weight these by stats/relationships.
 // ---- Event frequency: how many chances you get, and of what type ----
-// Rough league baseline that scales with club level — used as the yardstick
+// Rough league baseline that scales with club level, used as the yardstick
 // for whether a stat is "good for this league" or not.
 function leagueBaseline() {
   return 30 + (saveData.level - 1) * 14;
@@ -3753,7 +3761,7 @@ function generateFixtures() {
   for (let i = 0; i < 3; i++) {
     preseason.push({ opponent: opponents[Math.floor(Math.random() * opponents.length)], home: Math.random() < 0.5, isPreseason: true, played: false, result: null });
   }
-  // proper double round-robin — every opponent faced exactly once at home, once away
+  // proper double round-robin, every opponent faced exactly once at home, once away
   const season = [];
   for (const opp of opponents) {
     season.push({ opponent: opp, home: true, isPreseason: false, played: false, result: null });
@@ -3793,7 +3801,7 @@ function applyLeagueResult(team, gf, ga) {
   else team.lost++;
 }
 
-// called once the player's match reaches full-time — records the result on the
+// called once the player's match reaches full-time, records the result on the
 // table and simulates a quick round of results for the rest of the division too,
 // so the table stays alive without needing to fully play every other fixture
 function processLeagueGameweek(gf, ga) {
@@ -3826,7 +3834,7 @@ function sortedStandings() {
   return [...getLeague().teams].sort((a, b) => b.pts - a.pts || (b.gf - b.ga) - (a.gf - a.ga) || b.gf - a.gf);
 }
 
-// This week's opponent strength — the actual fixture opponent's rating once the
+// This week's opponent strength, the actual fixture opponent's rating once the
 // league exists, falling back to a random spread before it's been generated.
 function opponentDifficultyForMatch() {
   const fixture = currentFixture();
@@ -3853,9 +3861,9 @@ function eventChance(type, opponentDiff) {
 }
 
 const TEAMMATE_GOAL_TEXTS = [
-  "A teammate finishes it off clinically — Local FC ahead!",
+  "A teammate finishes it off clinically, Local FC ahead!",
   "Scrappy one, but it's in! A teammate gets the goal.",
-  "A teammate curls one into the top corner — brilliant finish!",
+  "A teammate curls one into the top corner, brilliant finish!",
   "Great build-up play, and a teammate taps home from close range!"
 ];
 const OPPONENT_GOAL_TEXTS = [
@@ -3909,7 +3917,7 @@ function buildMatchBeats() {
 
   const beats = [{ kind: 'sim', text: `Kick off! Local FC, with ${getPlayerName()} in the side, get the match underway.` }];
   beats.push(...slots);
-  beats.push({ kind: 'sim', text: "Injury time — one last push." });
+  beats.push({ kind: 'sim', text: "Injury time, one last push." });
   return { beats, missingTypes, opponentDiff };
 }
 
@@ -4050,7 +4058,7 @@ function matchLogEvent(type, success, bad) {
   if (why && matchState.eventSub) matchState.eventSub.why = why;
   if (success && TRAITS[type]) traitCount(type, true);
   if (success && (type === 'finish' || type === 'freekick')) { matchState.homeScore++; recordGoal(); }
-  // performance-based relationship nudges — small, matches the "play well/badly" idea directly
+  // performance-based relationship nudges, small, matches the "play well/badly" idea directly
   const track = (type === 'pass' || type === 'intercept') ? 'teammates' : (type === 'header' || type === 'tackle') ? 'manager' : null;
   if (track) saveData.relationshipStats[track] = Math.max(0, saveData.relationshipStats[track] + (success ? 1 : -1));
 }
@@ -4127,7 +4135,7 @@ function matchHeadTap() {
   }
   matchLogEvent('header', s.success, s.y < s.sweetLo - 50 || s.y > s.sweetHi + 50);
 }
-// where the ball should actually be drawn this frame — still falling, or
+// where the ball should actually be drawn this frame, still falling, or
 // travelling toward wherever it ended up (teammate/opposition/goal)
 function matchHeaderFallX(s) {
   if (!s.isChance) return canvas.width / 2;
@@ -4149,7 +4157,7 @@ function matchHeaderBallPos(s) {
 }
 
 // ---- Finishing chance (inline, single AIM meter vs a keeper) ----
-// Note: a proper goal+keeper+aim+power version (like Free Kick) is planned next —
+// Note: a proper goal+keeper+aim+power version (like Free Kick) is planned next.
 // this stays as the simpler single-meter version for now.
 // zones left-to-right: wide (miss) | green (score) | keeper (miss) | green (score) | wide (miss)
 const FINISH_WIDE = 0.17, FINISH_GREEN = 0.08; // keeper covers the remaining middle band
@@ -4211,19 +4219,19 @@ function matchFinishTap() {
   if (!s || s.resolved) return;
   s.resolved = true;
   const t = s.meterT;
-  // only the two green bands score — the middle is the keeper, the extremes are wide of the post
+  // only the two green bands score, the middle is the keeper, the extremes are wide of the post
   s.success = (t > s.zoneLo && t < s.zoneHi) || (t > s.zoneLo2 && t < s.zoneHi2);
   matchLogEvent('finish', s.success, Math.min(Math.abs(t - s.zoneLo), Math.abs(t - s.zoneHi), Math.abs(t - s.zoneLo2), Math.abs(t - s.zoneHi2)) > 0.22);
 }
 
 // ---- Pass to pick (inline) ----
 // Three teammates, one role each: marked (lose it), attacking (push forward),
-// defensive (safe recycle). A highlight cycles between them — tap while your
+// defensive (safe recycle). A highlight cycles between them, tap while your
 // target is lit. Times out after 3 full loops.
 const PASS_STEP_TIME = 0.46; // ~10% slower than the original 0.42
 const PASS_MAX_LOOPS = 3;
 const PASS_INTRO_TIME = 1.3; // pre-warning pause before the flashing cycle starts
-// each role has a small pool of plausible spots — picked fresh each event so
+// each role has a small pool of plausible spots, picked fresh each event so
 // the picture looks a bit different (and isn't just 3 fixed dots) every time
 const PASS_ATTACK_SPOTS = [{ x: 65, y: 195 }, { x: 180, y: 165 }, { x: 295, y: 195 }];
 const PASS_DEFEND_SPOTS = [{ x: 110, y: 430 }, { x: 180, y: 445 }, { x: 250, y: 430 }];
@@ -4265,7 +4273,7 @@ function matchUpdatePass(dt) {
       s.loops++;
       if (s.loops >= PASS_MAX_LOOPS) {
         s.resolved = true; s.success = false; s.role = 'timeout';
-        s.text = "You hold on too long — the chance is gone.";
+        s.text = "You hold on too long, the chance is gone.";
         s.travelT = 0;
         matchLogEvent('pass', false);
       }
@@ -4286,26 +4294,26 @@ function matchPickTeammate() {
     s.success = false;
     s.text = Math.random() < 0.5
       ? `Intercepted! Their marker read ${name} all the way.`
-      : `Half-blocked — the ball breaks loose and they clear it.`;
+      : `Half-blocked, the ball breaks loose and they clear it.`;
   } else if (role === 'attacking') {
     const th = Math.max(0.4, Math.min(0.88, 0.75 - (statScale('passing') - 1) * 0.3));
     const roll = matchState.perkActive === 'oneTwo' ? 1 : Math.random();
     if (roll < 0.4) {
       s.success = false;
-      s.text = `Snuffed out — the defender recovers just in time.`;
+      s.text = `Snuffed out, the defender recovers just in time.`;
     } else if (roll < th) {
       s.success = false;
       s.text = `A half-chance, but it comes to nothing.`;
     } else {
       s.success = true;
-      s.text = `${name} ${pconj('finds')} the gap — GOAL!`;
+      s.text = `${name} ${pconj('finds')} the gap, GOAL!`;
       matchState.homeScore++;
       recordAssist();
     }
   } else {
     s.success = true;
     s.text = Math.random() < 0.6
-      ? `Safe ball backwards — ${name} ${pconj('recycles')} possession.`
+      ? `Safe ball backwards, ${name} ${pconj('recycles')} possession.`
       : `Nearly caught out, but ${name} ${pconj('keeps')} composure and ${pconj('finds')} the pass.`;
   }
   matchLogEvent('pass', s.success);
@@ -4341,7 +4349,7 @@ function wrapAndDrawCentered(text, cx, y, maxWidth, lineHeight) {
 // A fixed-camera aiming minigame, deliberately separate from the platformer
 // engine (no running/jumping here, just a tap-to-stop meter sequence).
 let fkState = null;
-let fkReturnScene = 'HUB'; // where Leave/completion sends you back to — hub normally, match when triggered from a match event
+let fkReturnScene = 'HUB'; // where Leave/completion sends you back to, hub normally, match when triggered from a match event
 
 const FK_GOAL_Y = 240;
 const FK_GOAL_LEFT = 60, FK_GOAL_RIGHT = 300; // goal mouth, posts at these x's
@@ -4352,8 +4360,8 @@ const FK_AIM_MIN = 20, FK_AIM_MAX = 340;      // you can aim well wide of the po
 const FK_CURVE_RANGE = 150;                    // max lateral bend, either direction
 const FK_METER_PERIOD = 1.15;                  // seconds for one full sweep of a meter
 const FK_ATTEMPTS = 5;
-const FK_HELPER_ATTEMPTS = 5;                  // all attempts show the green zone for now — going blind on later attempts is a later-game feature, not yet wired to anything
-// these define the actual "green zone" boundaries — used identically by both what's
+const FK_HELPER_ATTEMPTS = 5;                  // all attempts show the green zone for now, going blind on later attempts is a later-game feature, not yet wired to anything
+// these define the actual "green zone" boundaries, used identically by both what's
 // drawn on screen and what's checked for scoring, so there's never a mismatch between them
 let FK_POWER_GOOD_LO = 52, FK_POWER_GOOD_HI = 62;
 let FK_CURVE_GOOD_HALF = 15; // +/- around the curve that lands dead centre
@@ -4368,7 +4376,7 @@ function newFreeKickRun(attempts = FK_ATTEMPTS, onComplete = null) {
   }
   return {
     attempts,
-    onComplete, // optional callback fired once the whole set of attempts is done — used by match mode
+    onComplete, // optional callback fired once the whole set of attempts is done, used by match mode
     attemptIndex: 0,
     scored: 0,
     results: [], // per-attempt outcome strings, for the summary
@@ -4418,7 +4426,7 @@ function fkResolveShot() {
 
   if (!blocked) {
     // figure out the real outcome now (same checks fkFinishAttempt uses) so the
-    // ball's flight can actually match it — raw aim+curve maths can land a
+    // ball's flight can actually match it, raw aim+curve maths can land a
     // technically-missed shot visually between the posts otherwise
     const powerGood = t.power >= FK_POWER_GOOD_LO && t.power <= FK_POWER_GOOD_HI;
     const idealCurve = (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - t.aim;
@@ -4521,7 +4529,7 @@ function renderFreeKick() {
     ctx.drawImage(FK_GOAL_SPRITE, (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - gw / 2, FK_GOAL_Y - gh + 20, gw, gh);
   }
 
-  // wall — opposition players shoulder to shoulder, not training dummies
+  // wall, opposition players shoulder to shoulder, not training dummies
   for (let i = -1; i <= 1; i++) {
     const wallOppImg = charSheet(['opp2', 'opp3', 'opp4'][i + 1]);
     const dx = t.wallX + i * 40;
@@ -4562,7 +4570,7 @@ function renderFreeKick() {
       } else if (t.stage === 'power') {
         ctx.fillRect(barX + barW * (FK_POWER_GOOD_LO / 100), barY, barW * ((FK_POWER_GOOD_HI - FK_POWER_GOOD_LO) / 100), barH);
       } else if (t.stage === 'curve') {
-        // a tight target around the curve that lands dead centre — matches the
+        // a tight target around the curve that lands dead centre, matches the
         // exact scoring check, so what's shown green is exactly what scores
         const idealCurve = (FK_GOAL_LEFT + FK_GOAL_RIGHT) / 2 - t.aim;
         const idealT = (idealCurve + FK_CURVE_RANGE) / (2 * FK_CURVE_RANGE);
@@ -4589,7 +4597,7 @@ function renderFreeKick() {
     if (fkShowHelper()) {
       ctx.font = '11px monospace';
       ctx.fillStyle = '#9e9';
-      ctx.fillText(`green = good — tap ${actionLabel} inside it`, canvas.width / 2, barY + barH + 17);
+      ctx.fillText(`green = good, tap ${actionLabel} inside it`, canvas.width / 2, barY + barH + 17);
     }
 
     drawButton(canvas.width / 2 - 80, barY + 44, 160, 46, actionLabel, () => {}, '#3d5c3d', 13);
@@ -4645,13 +4653,14 @@ function renderFreeKick() {
   }
 }
 
-// Shared pitch background for match event screens — mown stripes plus one of
+// Shared pitch background for match event screens, mown stripes plus one of
 // two marking contexts, so it's obviously a football pitch, not a flat panel.
 function drawMatchPitch(variant, top, height, boxTop) {
   const stripeH = 30;
-  for (let y = top, i = 0; y < top + height; y += stripeH, i++) {
+  // stripes always run to the bottom of the screen so there is no bare band below the pitch
+  for (let y = top, i = 0; y < canvas.height; y += stripeH, i++) {
     ctx.fillStyle = i % 2 === 0 ? '#2e7d32' : '#357a38';
-    ctx.fillRect(0, y, canvas.width, Math.min(stripeH, top + height - y));
+    ctx.fillRect(0, y, canvas.width, Math.min(stripeH, canvas.height - y));
   }
   ctx.strokeStyle = 'rgba(255,255,255,0.7)';
   ctx.lineWidth = 2;
@@ -4659,7 +4668,7 @@ function drawMatchPitch(variant, top, height, boxTop) {
     ctx.beginPath(); ctx.arc(canvas.width / 2, top + height * 0.55, 55, 0, Math.PI * 2); ctx.stroke();
     ctx.beginPath(); ctx.moveTo(0, top + height * 0.55); ctx.lineTo(canvas.width, top + height * 0.55); ctx.stroke();
   } else {
-    // byline — a penalty box, aligned to sit right in front of wherever the goal graphic is drawn
+    // byline, a penalty box, aligned to sit right in front of wherever the goal graphic is drawn
     const by = boxTop !== undefined ? boxTop : top;
     ctx.strokeRect(canvas.width / 2 - 110, by, 220, 90);
     ctx.strokeRect(canvas.width / 2 - 50, by, 100, 40);
@@ -5082,7 +5091,7 @@ function renderStats() {
   drawButton(190, y + 14, 150, 34, 'Back to Hub', () => goToScene('HUB'), '#3d3d5c', 15);
 }
 
-const BUZZ_SCOUT_THRESHOLD = 50; // suggested first-rung threshold — see chat for the reasoning
+const BUZZ_SCOUT_THRESHOLD = 50; // suggested first-rung threshold, see chat for the reasoning
 
 let leagueViewMode = 'table';
 
@@ -5203,7 +5212,7 @@ function renderCareerStats() {
 
   ctx.font = 'bold 11px monospace';
   ctx.fillStyle = '#fff';
-  ctx.fillText('Career — by club', 10, y);
+  ctx.fillText('Career, by club', 10, y);
   y += 18;
   ctx.font = '9px monospace';
   ctx.fillStyle = '#ccc';
@@ -5226,14 +5235,14 @@ function renderCareerStats() {
 
 const MATCH_TUTORIAL_LINES = [
   "Matchday. Quick word on how this works.",
-  "How many chances you get, and of what type, comes down to your stats. Each event checks the relevant stat — Heading, Set Pieces, Shooting, or Passing — against this division's average. Ahead of it, more chances come your way; behind it, fewer. A tougher opponent lowers your odds across the board too.",
-  "Passing specifically also factors in your Teammates relationship — neglect that and you'll see fewer passing chances even with strong stats.",
+  "How many chances you get, and of what type, comes down to your stats. Each event checks the relevant stat, Heading, Set Pieces, Shooting, or Passing, against this division's average. Ahead of it, more chances come your way; behind it, fewer. A tougher opponent lowers your odds across the board too.",
+  "Passing specifically also factors in your Teammates relationship, neglect that and you'll see fewer passing chances even with strong stats.",
   "Header: a cross comes in, tap HEAD IT when the ball's in the marked zone. Roughly a third are direct shots at goal rather than a flick-on.",
-  "Free Kick: aim, then power, then curve — tap to lock each one in as the marker sweeps through the good zone.",
+  "Free Kick: aim, then power, then curve, tap to lock each one in as the marker sweeps through the good zone.",
   "Finishing chance: one bar, pick your spot around the keeper.",
   "Pass: a teammate flashes up in turn, tap PASS while your target's lit. One's always marked, so timing matters.",
-  "Stamina drops with every event and with time passing — run it too low and you'll be subbed off. Check My Stats and Relations from the hub any time to see where you stand.",
-  "Every goal, assist, and event you win also builds your Buzz — check Career Stats from the hub menu to see it, plus your season and career goal/assist totals. Get enough buzz and scouts start taking notice.",
+  "Stamina drops with every event and with time passing, run it too low and you'll be subbed off. Check My Stats and Relations from the hub any time to see where you stand.",
+  "Every goal, assist, and event you win also builds your Buzz, check Career Stats from the hub menu to see it, plus your season and career goal/assist totals. Get enough buzz and scouts start taking notice.",
   "Tap Tutorial on this screen whenever you want this again."
 ];
 
@@ -5374,7 +5383,7 @@ function renderMatch() {
     drawMatchPitch('byline', 150, 340, s.isChance ? 138 : undefined);
     ctx.font = '12px monospace';
     ctx.fillStyle = '#fff';
-    ctx.fillText(s.isChance ? `A cross whips in — ${getPlayerName()}, go for goal!` : `A cross comes in — HEAD IT, ${getPlayerName()}!`, canvas.width / 2, 220);
+    ctx.fillText(s.isChance ? `A cross whips in, ${getPlayerName()}, go for goal!` : `A cross comes in, HEAD IT, ${getPlayerName()}!`, canvas.width / 2, 220);
 
     if (s.isChance) {
       const goalImg = loadSprite('fk_goal', 'art/train/goal.png');
@@ -5417,7 +5426,7 @@ function renderMatch() {
     drawMatchPitch('byline', 150, 340, goalY + gh - 20);
     ctx.font = '12px monospace';
     ctx.fillStyle = '#fff';
-    const cleanThroughText = saveData.playerName ? `${getPlayerName()} is clean through — pick your spot!` : "You're clean through — pick your spot!";
+    const cleanThroughText = saveData.playerName ? `${getPlayerName()} is clean through!` : "You're clean through!";
     ctx.fillText(cleanThroughText, canvas.width / 2, 172);
 
     // goal, with a keeper (opposition sprite, placeholder until a dedicated one exists)
@@ -5540,7 +5549,7 @@ function renderMatch() {
       }
     });
 
-    // the ball — travels from you to wherever it actually ended up: the picked
+    // the ball, travels from you to wherever it actually ended up: the picked
     // teammate on a good pass, or hijacked by the opposition if marked/timed out
     const passBallStart = { x: canvas.width / 2, y: 300 };
     let passBallTarget = passBallStart;
@@ -6165,7 +6174,7 @@ function renderDebugOverlay() {
   ctx.textBaseline = 'middle';
   ctx.fillText(`FPS:${fps} ${currentScene} Stam:${saveData.stamina} Buzz:${saveData.buzz}`, 4, canvas.height - 6);
 
-  // single toggle, top-right — everything else lives behind it
+  // single toggle, top-right, everything else lives behind it
   drawButton(canvas.width - 50, STATUS_BAR_H + 10, 44, 22, debugPanelOpen ? 'Close' : 'TEST',
     () => { debugPanelOpen = !debugPanelOpen; }, debugPanelOpen ? '#733' : '#555', 9);
 
